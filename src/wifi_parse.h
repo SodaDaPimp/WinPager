@@ -15,6 +15,8 @@ struct IeInfo {
     int dsChannel = 0;         // DS Parameter Set
     bool rsn = false, wpa = false;
     std::vector<uint32_t> rsnAkms, wpaAkms; // suite type numbers
+    bool rsnCapsPresent = false; // RSN capabilities field (absent = all bits 0)
+    uint16_t rsnCaps = 0;        // bit 7 MFPC (PMF capable), bit 6 MFPR (PMF required)
     bool ht = false, vht = false, he = false, eht = false;
     std::string country;
     bool hasBssLoad = false;
@@ -28,6 +30,9 @@ std::string SecurityLabel(bool privacyBit, const IeInfo& ie);
 // Key management suites, e.g. "PSK+SAE" (empty for open/WEP networks).
 std::string AkmLabel(const IeInfo& ie);
 std::string PhyLabel(const IeInfo& ie, int band);
+// 802.11w Protected Management Frames: 0 no RSN element (open/WEP/WPA1), 1 off, 2 optional, 3 required.
+int PmfLevel(const IeInfo& ie);
+const char* PmfLabel(int level); // "NONE" "OFF" "OPTIONAL" "REQUIRED", "?" for -1 (unknown)
 int FreqToChannel(int mhz);
 int FreqToBand(int mhz); // 2, 5, 6 (GHz) or 0
 
@@ -39,6 +44,7 @@ struct RadiotapInfo {
     int dbm = 0;
     int freq = 0;
     bool fcsAtEnd = false;
+    bool badFcs = false; // the driver says the frame failed its checksum (garbage bytes)
 };
 RadiotapInfo ParseRadiotap(const uint8_t* d, size_t n);
 
@@ -52,6 +58,7 @@ struct Dot11Frame {
     FrameKind kind = FrameKind::Unknown;
     int type = -1, subtype = -1;
     bool toDs = false, fromDs = false, isProtected = false, retry = false;
+    bool badFcs = false;       // radiotap: failed checksum, so addresses and SSID may be garbage
     uint8_t addr1[6]{}, addr2[6]{}, addr3[6]{};
     bool hasAddr2 = false, hasAddr3 = false;
     IeInfo ie;                 // beacons / probes

@@ -103,6 +103,101 @@ std::set<std::string> WlanGuids() {
     return out;
 }
 
+// Runs Npcap's WlanHelper.exe with arguments; false if it could not start.
+bool RunWlanHelper(const std::string& args, std::string& out, DWORD& code, int timeoutMs) {
+    std::string exe = NpcapDir() + "\\WlanHelper.exe";
+    std::wstring cmd = L"\"" + Widen(exe) + L"\" " + Widen(args);
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = wr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(0);
+    BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(wr);
+    if (!ok) {
+        CloseHandle(rd);
+        return false;
+    }
+    out.clear();
+    char tmp[512];
+    DWORD got = 0;
+    while (ReadFile(rd, tmp, sizeof(tmp), &got, nullptr) && got) out.append(tmp, got);
+    WaitForSingleObject(pi.hProcess, (DWORD)timeoutMs);
+    code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    CloseHandle(rd);
+    out = Trim(FromCodePage(out, CP_OEMCP));
+    return true;
+}
+
+void HopNote(const std::string& s) {
+    App& g = G();
+    g.Log("WIDS hop: " + s);
+    std::lock_guard<std::mutex> lk(g.capMx);
+    g.cap.note = s;
+}
+
+// WIDS channel hopping during a monitor-mode capture: 250 ms on each channel.
+// Windows picks a channel by its number (wlan_intf_opcode_channel_number), so 6 GHz can't
+// be chosen: its channel numbers are the same as 2.4 / 5 GHz ones. If the driver refuses,
+// Npcap's WlanHelper.exe is tried; a channel refused three times in a row is dropped.
+void HopperMain(std::string guidText, int mode, std::atomic<bool>* stop) {
+    App& g = G();
+    GUID guid{};
+    std::wstring w = Widen("{" + guidText + "}");
+    if (guidText.empty() || CLSIDFromString(w.c_str(), &guid) != NOERROR) return HopNote("not a Wi-Fi adapter, no channel hopping");
+    std::vector<ULONG> list = {1, 6, 11};
+    if (mode >= 2) for (ULONG c : {36, 40, 44, 48, 149, 153, 157, 161, 165}) list.push_back(c);
+    HANDLE h = nullptr;
+    DWORD ver = 0;
+    if (WlanOpenHandle(2, nullptr, &ver, &h) != ERROR_SUCCESS) h = nullptr;
+    std::error_code ec;
+    bool helper = fs::exists(Utf8ToPath(NpcapDir() + "\\WlanHelper.exe"), ec);
+    bool useHelper = false;
+    std::map<ULONG, int> fails;
+    std::string lastErr;
+    size_t i = 0;
+    int good = 0;
+    g.Log(Fmt("WIDS hop: %zu channels, 250 ms each", list.size()));
+    while (!*stop && !g.quitting && !list.empty()) {
+        ULONG ch = list[i % list.size()];
+        bool ok = false;
+        if (!useHelper && h) {
+            DWORD rc = WlanSetInterface(h, &guid, wlan_intf_opcode_channel_number, sizeof(ch), &ch, nullptr);
+            ok = rc == ERROR_SUCCESS;
+            if (!ok) lastErr = WinErrorText(rc);
+            if (!ok && good == 0 && i >= 2 && helper) useHelper = true; // never worked: try WlanHelper
+        } else if (helper) {
+            std::string out;
+            DWORD code = 1;
+            ok = RunWlanHelper(guidText + " channel " + std::to_string(ch), out, code, 3000) &&
+                 (code == 0 || ToLower(out).find("success") != std::string::npos);
+            if (!ok) lastErr = out.empty() ? Fmt("WlanHelper exit %lu", code) : out;
+        }
+        if (ok) {
+            good++;
+            fails[ch] = 0;
+            i++;
+        } else if (++fails[ch] >= 3) {
+            list.erase(std::find(list.begin(), list.end(), ch));
+        } else {
+            i++;
+        }
+        for (int k = 0; k < 5 && !*stop && !g.quitting; k++) Sleep(50);
+    }
+    if (list.empty()) HopNote("channel hopping stopped: the adapter refused every channel (" + lastErr + ")");
+    if (h) WlanCloseHandle(h, nullptr);
+}
+
 // ------------------------------------------------------------ live decode
 struct Decoder {
     std::map<std::string, int> eapolPairs;     // "ap|client" -> bitmask of messages seen
@@ -118,10 +213,18 @@ void PushRecent(CaptureState& c, FrameRec r) {
     while (c.recent.size() > 300) c.recent.pop_back();
 }
 
-void Decode80211(Decoder& dec, int dlt, const uint8_t* data, size_t len, std::vector<AlertRec>& alerts) {
-    Dot11Frame f;
+// Returns false if it isn't an 802.11 frame we understand (or it failed its checksum).
+// widsDeauth: WIDS checks deauth floods itself (per sender, PMF-aware), so the simple
+// "30 in 10 s" rule here only runs while WIDS frame checks are off.
+bool Decode80211(Decoder& dec, int dlt, const uint8_t* data, size_t len, std::vector<AlertRec>& alerts, Dot11Frame& f,
+                 bool widsDeauth) {
     App& g = G();
-    if (!ParseDot11(dlt, data, len, f)) return;
+    if (!ParseDot11(dlt, data, len, f)) return false;
+    if (f.badFcs) { // the driver says the bytes are damaged: addresses and names may be garbage
+        std::lock_guard<std::mutex> lk(g.capMx);
+        g.cap.badFcs++;
+        return false;
+    }
     int64_t now = UnixNow();
     uint64_t tick = TickMs();
     std::lock_guard<std::mutex> lk(g.capMx);
@@ -192,8 +295,10 @@ void Decode80211(Decoder& dec, int dlt, const uint8_t* data, size_t len, std::ve
     case FrameKind::Deauth:
     case FrameKind::Disassoc: {
         c.deauths++;
-        rec.info = Fmt("-> %s reason %u", MacToString(f.addr1).c_str(), f.reason);
+        rec.info = f.isProtected ? Fmt("-> %s (PMF protected)", MacToString(f.addr1).c_str())
+                                 : Fmt("-> %s reason %u", MacToString(f.addr1).c_str(), f.reason);
         PushRecent(c, rec);
+        if (widsDeauth || f.isProtected) break; // protected deauths can't be forged
         dec.deauthTimes.push_back(tick);
         while (!dec.deauthTimes.empty() && tick - dec.deauthTimes.front() > 10000) dec.deauthTimes.pop_front();
         if (dec.deauthTimes.size() >= 30 && tick - dec.lastDeauthAlert > 60000) {
@@ -241,6 +346,7 @@ void Decode80211(Decoder& dec, int dlt, const uint8_t* data, size_t len, std::ve
     }
     default: break;
     }
+    return true;
 }
 
 void DecodeNet(int dlt, const uint8_t* data, size_t len) {
@@ -402,8 +508,18 @@ void CaptureMain(std::string devName, std::string devDesc, bool rfmon) {
 
     Decoder dec;
     dec.rateTick = TickMs();
-    uint64_t lastFlush = TickMs();
+    uint64_t lastFlush = TickMs(), started = TickMs(), cfgTick = 0;
+    bool widsFrames = false;
     std::string endError;
+    // WIDS channel hopping (Settings > WIDS): only in monitor mode, and only if asked for
+    std::atomic<bool> hopStop{false};
+    std::thread hopper;
+    {
+        Config cfg = g.Cfg();
+        bool radio = dlt == 127 || dlt == 105 || dlt == 119 || dlt == 163 || dlt == 192;
+        if (rfmon && radio && cfg.widsOn && cfg.widsHop > 0)
+            hopper = std::thread(HopperMain, GuidFromNpf(devName), cfg.widsHop, &hopStop);
+    }
     while (!g.capStop && !g.quitting) {
         pcap_pkthdr* hdr = nullptr;
         const unsigned char* pkt = nullptr;
@@ -419,10 +535,25 @@ void CaptureMain(std::string devName, std::string devDesc, bool rfmon) {
                 g.cap.fileBytes = out.Bytes();
             }
             dec.ratePackets++;
+            if (tick - cfgTick >= 1000) {
+                Config cfg = g.Cfg();
+                widsFrames = cfg.widsOn && cfg.widsFrames;
+                cfgTick = tick;
+            }
             std::vector<AlertRec> alerts;
-            if (dlt == 127 || dlt == 105) Decode80211(dec, dlt, pkt, cl, alerts);
-            else DecodeNet(dlt, pkt, cl);
-            for (auto& a : alerts) RaiseAlert(a);
+            size_t skip = 0;
+            int d11 = Dot11Dlt(dlt, pkt, cl, skip); // radiotap / raw 802.11, or Prism / AVS / PPI in front
+            if (d11 >= 0) {
+                Dot11Frame f;
+                bool ok = Decode80211(dec, d11, pkt + skip, cl - skip, alerts, f, widsFrames);
+                for (auto& a : alerts) RaiseAlert(a);
+                if (ok && widsFrames) {
+                    int64_t ms = (int64_t)hdr->ts.tv_sec * 1000 + hdr->ts.tv_usec / 1000;
+                    WidsOnFrame(f, ms, hdr->caplen < hdr->len, tick - started < 10000);
+                }
+            } else {
+                DecodeNet(dlt, pkt, cl);
+            }
         } else if (r < 0) {
             endError = StatusText(r, p);
             break;
@@ -438,6 +569,8 @@ void CaptureMain(std::string devName, std::string devDesc, bool rfmon) {
             lastFlush = tick;
         }
     }
+    hopStop = true;
+    if (hopper.joinable()) hopper.join();
     out.Close();
     api.close(p);
     {
@@ -639,37 +772,12 @@ bool ResetAdapterToManaged(const std::string& devName, std::string& msg) {
         msg = "needs Run as administrator";
         return false;
     }
-    std::wstring cmd = L"\"" + Widen(exe) + L"\" " + Widen(guid) + L" mode managed";
-    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    HANDLE rd = nullptr, wr = nullptr;
-    CreatePipe(&rd, &wr, &sa, 0);
-    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = si.hStdError = wr;
-    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    PROCESS_INFORMATION pi{};
-    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
-    buf.push_back(0);
-    BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(wr);
-    if (!ok) {
-        CloseHandle(rd);
+    std::string out;
+    DWORD code = 1;
+    if (!RunWlanHelper(guid + " mode managed", out, code, 10000)) {
         msg = "could not start WlanHelper: " + WinErrorText(GetLastError());
         return false;
     }
-    std::string out;
-    char tmp[512];
-    DWORD got = 0;
-    while (ReadFile(rd, tmp, sizeof(tmp), &got, nullptr) && got) out.append(tmp, got);
-    WaitForSingleObject(pi.hProcess, 10000);
-    DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    CloseHandle(rd);
-    out = Trim(FromCodePage(out, CP_OEMCP));
     bool success = code == 0 || ToLower(out).find("success") != std::string::npos;
     msg = success ? "adapter set back to managed mode" : "WlanHelper: " + (out.empty() ? Fmt("exit %lu", code) : out);
     return success;

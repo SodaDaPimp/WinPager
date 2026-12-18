@@ -1,0 +1,10 @@
+# WinPager WIDS - trusted networks (example).
+# One network per line:  BSSID  [freq=MHz,MHz]  SSID
+# A trusted SSID seen from any OTHER address is reported as a ROGUE AP.
+# '*' at the end of a BSSID matches a whole prefix (e.g. all radios of one router).
+# 'freq=' is optional and locks the network to those channels (omit it for auto-channel routers).
+# Lines starting with # are ignored. Replace these made-up addresses with yours.
+
+a0:40:a0:5c:21:7d              Home-Network
+a0:40:a0:5c:21:7e   freq=5180  Home-Network-5G
+b4:fb:e4:62:a8:1*              OfficeNet

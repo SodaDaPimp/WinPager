@@ -6,7 +6,7 @@ if(CMAKE_HOST_WIN32 AND NOT CMAKE_GENERATOR MATCHES "Visual Studio")
   set(CMAKE_C_COMPILER_WORKS 1)
   set(CMAKE_CXX_COMPILER_WORKS 1)
 endif()
-project(WinPager VERSION 1.3 LANGUAGES C CXX RC)
+project(WinPager VERSION 1.4 LANGUAGES C CXX RC)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,15 +38,15 @@ target_include_directories(imgui PUBLIC ${IMGUI} ${IMGUI}/backends)
 target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS UNICODE _UNICODE)
 
 set(CORE_SRC
-  src/common.cpp src/wifi_parse.cpp src/config.cpp src/audio.cpp src/oui.cpp src/recon_export.cpp src/vm_guide.cpp src/demo.cpp)
+  src/common.cpp src/wifi_parse.cpp src/config.cpp src/audio.cpp src/oui.cpp src/recon_export.cpp src/vm_guide.cpp src/demo.cpp src/wids.cpp src/expansion.cpp)
 set(APP_SRC
   src/main.cpp src/app.cpp src/wlan.cpp src/capture.cpp src/alerts.cpp src/payloads.cpp
-  src/lock.cpp src/sysinfo.cpp src/ui.cpp src/uitest.cpp src/location.cpp)
+  src/lock.cpp src/sysinfo.cpp src/ui.cpp src/uitest.cpp src/location.cpp src/wids_live.cpp src/expansion_win.cpp)
 
 # _wfopen is used on purpose (wide paths); MSVC would call it unsafe.
 set(WIN_DEFS UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00 _CRT_SECURE_NO_WARNINGS)
 set(WIN_LIBS d3d11 dxgi d3dcompiler dwmapi wlanapi iphlpapi ws2_32 wininet winmm bcrypt shell32 ole32 user32
-  gdi32 psapi advapi32 imm32 runtimeobject shlwapi)
+  gdi32 psapi advapi32 imm32 runtimeobject shlwapi setupapi)
 
 add_library(wpcore STATIC ${CORE_SRC})
 target_include_directories(wpcore PUBLIC src)

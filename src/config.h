@@ -39,6 +39,22 @@ struct Config {
     bool alertPopup = true;
     bool alertSound = true;
     bool alertPayloads = true;
+    bool alertWids = true;          // WIDS findings at or above widsAlertMin
+    // WIDS: wireless intrusion detection (it only listens; it never transmits)
+    bool widsOn = true;
+    bool widsScans = true;          // check every Wi-Fi scan; scans keep running in the background
+    bool widsFrames = true;         // check captured 802.11 frames (monitor-mode capture)
+    int widsDeauthCount = 10;       // deauth/disassoc frames from one sender ...
+    int widsDeauthSec = 5;          // ... within this many seconds = a flood
+    int widsRssiJump = 22;          // dB away from an access point's usual signal = a strike
+    bool widsPmf = true;            // report trusted APs whose 802.11w PMF is off or only optional
+    bool widsWeak = true;           // report OPEN / WEP / WPA1 access points nearby
+    bool widsStrict = false;        // strict allowlist: report every BSSID not on the trusted list
+    int widsProbes = 1;             // devices asking for networks: 0 off, 1 trusted names, 2 every name
+    int widsAlertMin = 3;           // pager alert from this severity: 1 low, 2 medium, 3 high, 4 critical
+    bool widsLog = true;            // loot\wids\wids.json: one JSON event per line (Wazuh, Splunk, Elastic)
+    bool widsEventLog = false;      // also the Windows Application event log (source WinPager)
+    int widsHop = 0;                // monitor capture: hop channels 0 off, 1 2.4 GHz (1 6 11), 2 2.4 + 5 GHz
     // Lock
     std::string pinSalt, pinHash;
     // Capture

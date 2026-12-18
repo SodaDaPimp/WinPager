@@ -1,4 +1,4 @@
-WINPAGER 1.3  -  Created by SodaDaPimp  -  Copyright 2026
+WINPAGER 1.4  -  Created by SodaDaPimp  -  Copyright 2026
 A pager-style Wi-Fi toolkit for Windows: a little handheld "pager" on your desktop
 with a green LCD, a D-pad, A/B buttons, LEDs and a buzzer.
 Home page and updates: https://github.com/SodaDaPimp/WinPager
@@ -130,6 +130,16 @@ CAPTURE     Packet capture to a .pcap file in loot\captures.
          channels in MHz, channel hopping, Wireshark filters, troubleshooting.
          A on a command copies it; the top row opens the guide in Notepad
          (saved as LINUX VM CAPTURE GUIDE.txt). SETUP's last row opens it too.
+  EXPANSION  Modular RF / hardware add-ons. WinPager is a PC, not a pocket
+         multi-tool, but with the right USB gadget it becomes the receive-and-
+         analyse bench for the same radios: Sub-GHz SDR (RTL-SDR, HackRF),
+         RFID/NFC readers (ACR122U, Proxmark), IR transceivers, dev boards
+         (Flipper, ESP32, Pico, Arduino), GPIO/JTAG probes, Bluetooth sniffers.
+         It lists what you have plugged in and every module it knows; A on one
+         launches the tool that pairs with it (rtl_433, gqrx, URH, libnfc, the
+         Proxmark client, WinLIRC, esptool, OpenOCD, sigrok...) or points you to
+         the download. Like the rest of WinPager it only listens; transmitting a
+         signal, cloning a card or injecting keystrokes is left to those tools.
   Monitor mode (seeing other people's Wi-Fi frames, clients, handshakes) only
   works if your Wi-Fi adapter's driver supports it - many built-in laptop and
   desktop cards do not. SETUP asks the driver and
@@ -209,9 +219,22 @@ SAMPLE PAYLOADS (they come with WinPager; open them with E to see how they work)
 LOOT        Browse loot\. Text files open on the pager; .pcap files open in
             Wireshark if it is installed. > OPEN THIS FOLDER IN EXPLORER.
 
-ALERTS      New networks, open networks, watched networks, and (with CAPTURE)
-            probes, WPA handshakes and deauth floods. Choose which ones in
-            Settings > Alerts.
+ALERTS      Four tabs (LEFT/RIGHT switches):
+  ALERTS    New networks, open networks, watched networks, and (with CAPTURE)
+            probes, WPA handshakes and deauth floods. Choose which in Settings > Alerts.
+  WIDS      Wireless Intrusion Detection findings. WinPager LISTENS only (never
+            deauths, never fakes an AP) and flags: a ROGUE AP using your network's
+            name from another address, a deauth flood, a spoofed-signal AP, a weak
+            OPEN/WEP/WPA1 AP, an AP on the wrong channel, 802.11w PMF problems, and
+            (strict mode) any AP not on your trusted list. A shows the details.
+            It watches RECON scans always, and CAPTURE frames in monitor mode.
+  TRUSTED   Your own networks. A trusted name seen from any OTHER address is a
+            ROGUE AP. Add one from the last scan, edit the list in Notepad, reload,
+            or remove one. (Access Point > ACTIONS > TRUST THIS AP also adds it.)
+  PCAP      Check a saved .pcap/.pcapng against every rule, or try the built-in
+            sample of made-up attacks. Drop files in loot\wids\import.
+            Findings are logged to loot\wids\wids.json (for a SIEM - see
+            tools\wids). Turn parts on/off in Settings > WIDS.
 
 SETTINGS
   GENERAL   always on top, 24-hour clock, vibrate (shakes the window), screen
@@ -223,7 +246,11 @@ SETTINGS
   RECON     auto-scan interval, background scanning, sort order,
             update the vendor database (from wireshark.org), CHECK LOCATION NOW
             (shows what pager.get_gps() would get), edit/reload watchlist
-  ALERTS    which alerts, pop-up, sound, alert payloads
+  ALERTS    which alerts (incl. WIDS findings), pop-up, sound, alert payloads
+  WIDS      intrusion detection on/off, watch scans/frames, weak-AP and strict
+            checks, PMF audit, deauth-flood thresholds, spoof sensitivity, which
+            findings page the pager, the SIEM log, Windows event log, channel hop,
+            edit/reload the trusted list, open the WIDS log folder
   LOCK      PIN code (see below)
   SYSTEM    admin restart, Npcap/Wireshark status, open folders, reset settings
   HELP      the buttons

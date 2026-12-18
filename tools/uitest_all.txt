@@ -2,8 +2,8 @@
 # Run from a scratch copy:  WinPager.exe --uitest uitest_all.txt   -> uitest\*.png + uitest_log.txt
 # Steps: keys up,down*3,a,b,p,bksp,c,j,r | text 1234 | wait ms | shot name
 # Cursor counts assume the 1.3 sample payloads (adding samples shifts them).
-# Put a config.ini with alertNewAp=0, alertOpenAp=0 and alertWatch=0 next to the
-# exe first, or alert pop-ups take keys meant for the screens.
+# Put a config.ini with alertNewAp=0, alertOpenAp=0, alertWatch=0 and alertWids=0 next
+# to the exe first, or alert pop-ups take keys meant for the screens.
 # It never opens a browser or Explorer (those menu rows are skipped).
 
 wait 2500
@@ -199,6 +199,8 @@ shot 51_settings_recon
 keys down
 shot 52_settings_alerts
 keys down
+shot 52b_settings_wids
+keys down
 shot 53_settings_lock
 keys down
 shot 54_settings_system
@@ -221,7 +223,7 @@ shot 60_test_alert_popup
 keys b
 
 # themes, size, brightness, stats (DISPLAY section)
-keys b,up*8,right,right
+keys b,up*9,right,right
 wait 200
 shot 61_theme_amber
 keys right
@@ -242,7 +244,7 @@ shot 65_stats_overlay
 keys a
 
 # PIN lock: set, lock, wrong PIN, unlock, remove
-keys b,down*4,right
+keys b,down*5,right
 shot 66_settings_lock
 keys a
 wait 200

@@ -16,6 +16,7 @@ struct ApInfo {
     int rssi = 0, quality = 0;
     std::string security;
     std::string akm;     // "PSK+SAE"
+    int pmf = -1;        // 802.11w PMF: 0 no WPA2/3 (RSN), 1 off, 2 optional, 3 required, -1 not known
     std::string phy;
     int beaconMs = 0;
     int stations = -1, utilPct = -1;

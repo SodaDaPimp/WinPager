@@ -47,6 +47,8 @@ copy /y "HOW TO USE WINPAGER.txt" "%DEST%\HOW TO USE WINPAGER.txt" >nul
 copy /y "THIRD-PARTY NOTICES.txt" "%DEST%\THIRD-PARTY NOTICES.txt" >nul
 copy /y "tools\convert_payload.ps1" "%DEST%\convert_payload.ps1" >nul
 copy /y "tools\Convert Pager Payloads.bat" "%DEST%\Convert Pager Payloads.bat" >nul
+rem WIDS SIEM / Linux extras that HOW TO points at (Wazuh rules, webhook, Linux sensor).
+xcopy /y /e /i "tools\wids" "%DEST%\tools\wids" >nul
 echo.
 echo Done: "%DEST%\WinPager.exe"
 goto :end

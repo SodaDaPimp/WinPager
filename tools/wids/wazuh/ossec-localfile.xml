@@ -1,0 +1,17 @@
+<!--
+  Tell a Wazuh agent to read WinPager's WIDS findings. Paste the matching <localfile>
+  block inside the <ossec_config> of the agent's ossec.conf, then restart the agent.
+  Each line is one JSON finding; Wazuh's JSON decoder + winpager_wids_rules.xml do the rest.
+-->
+
+<!-- Windows agent on the PC that runs WinPager. Fix the path to your install. -->
+<localfile>
+  <log_format>json</log_format>
+  <location>C:\Users\YOU\Desktop\WIN PAGER\loot\wids\wids.json</location>
+</localfile>
+
+<!-- Linux sensor (tools/wids/linux). -->
+<localfile>
+  <log_format>json</log_format>
+  <location>/var/log/winpager-wids/wids.ndjson</location>
+</localfile>

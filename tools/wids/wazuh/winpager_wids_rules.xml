@@ -1,0 +1,90 @@
+<!--
+  WinPager WIDS -> Wazuh rules.
+  WinPager writes one NDJSON line per finding to loot\wids\wids.json (Windows) or
+  /var/log/winpager-wids/wids.ndjson (the Linux sensor). Point a Wazuh agent at that
+  file with the <localfile> snippet in ossec-localfile.xml, then drop this file in
+  /var/ossec/etc/rules/ (or the manager's ruleset) and restart the manager.
+
+  Every line carries: sensor, host_os, source, interface, severity, event_type,
+  rf{band,freq_mhz,channel,rssi_dbm}, fields{...}, message. The JSON decoder flattens
+  nested keys, so fields.ssid etc. are addressable below.
+
+  Rule ids 100500-100509. WinPager only listens; these are detections, never actions.
+-->
+<group name="wireless,wids,wids_tins,">
+
+  <!-- Base: any WinPager WIDS event. Children raise the level per finding type. -->
+  <rule id="100500" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="sensor">^winpager$</field>
+    <description>WinPager WIDS event</description>
+  </rule>
+
+  <rule id="100501" level="12">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^unauthorized_ap_bssid$</field>
+    <description>WIDS: rogue AP - trusted SSID "$(fields.ssid)" from unlisted BSSID $(fields.rogue_bssid)</description>
+    <mitre><id>T1557</id></mitre>
+    <group>rogue_ap,</group>
+  </rule>
+
+  <rule id="100502" level="10">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^deauth_flood_detected$</field>
+    <description>WIDS: deauth/disassoc flood - $(fields.frame_count) frames from $(fields.src_mac)</description>
+    <mitre><id>T1498</id></mitre>
+    <group>deauth_flood,</group>
+  </rule>
+
+  <rule id="100503" level="10">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^rssi_spoof_anomaly$</field>
+    <description>WIDS: signal-strength anomaly on $(fields.ssid) $(fields.bssid) - possible spoofed AP</description>
+    <mitre><id>T1557</id></mitre>
+    <group>evil_twin,</group>
+  </rule>
+
+  <rule id="100504" level="8">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^trusted_ssid_probe_leak$</field>
+    <description>WIDS: client $(fields.client_mac) is probing for your network "$(fields.probed_ssid)"</description>
+    <group>probe_leak,</group>
+  </rule>
+
+  <rule id="100505" level="6">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^rsn_missing_audit|pmf_disabled_audit|pmf_optional_audit$</field>
+    <description>WIDS: 802.11w PMF audit on "$(fields.ssid)" - $(fields.pmf_status)</description>
+    <group>pmf_audit,</group>
+  </rule>
+
+  <rule id="100506" level="9">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^security_mismatch$</field>
+    <description>WIDS: "$(fields.ssid)" security changed - expected $(fields.expected_security), saw $(fields.seen_security)</description>
+    <group>security_change,</group>
+  </rule>
+
+  <!-- added with the strict allowlist / weak-AP / channel-mismatch modules -->
+  <rule id="100507" level="9">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^unknown_bssid_detected$</field>
+    <description>WIDS: unknown AP $(fields.rogue_bssid) ("$(fields.ssid)") not in the authorized list</description>
+    <group>unknown_ap,</group>
+  </rule>
+
+  <rule id="100508" level="8">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^weak_ap_security$</field>
+    <description>WIDS: weak AP security ($(fields.security_mode)) on "$(fields.ssid)" $(fields.bssid)</description>
+    <group>weak_ap,</group>
+  </rule>
+
+  <rule id="100509" level="10">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^ap_channel_mismatch$</field>
+    <description>WIDS: "$(fields.ssid)" $(fields.bssid) on unexpected frequency $(fields.observed_freq_mhz) MHz</description>
+    <group>channel_mismatch,</group>
+  </rule>
+
+</group>

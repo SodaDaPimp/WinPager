@@ -89,6 +89,36 @@ CAPTURE records packets to a `.pcap` file (open it in Wireshark) and decodes the
 
 ---
 
+## WIDS — wireless intrusion detection
+
+**ALERTS ▸ WIDS** is a passive Wireless Intrusion Detection System. It **only listens** — it never deauthenticates anyone and never stands up a fake access point. It watches RECON's scans all the time, and (in monitor mode) CAPTURE's 802.11 frames, and raises findings:
+
+* **Rogue AP** — one of your trusted network names broadcast from an address that isn't yours (an evil twin).
+* **Deauth / disassoc flood** — a burst of deauth frames, the classic kick-off attack.
+* **Spoofed-signal AP** — an AP whose signal strength jumps in a way a real one's wouldn't.
+* **Weak AP** — OPEN, WEP or WPA1 access points nearby.
+* **Unknown AP** (strict mode) — any access point not on your trusted list.
+* **Wrong channel / band** — a trusted AP showing up on a frequency it shouldn't.
+* **PMF audit** — 802.11w Protected Management Frames missing, off or optional on your own networks.
+* **Probe leak** — a device nearby calling out for your network by name.
+
+**ALERTS ▸ TRUSTED** is your list of networks (a trusted name from any other address is a rogue AP). **ALERTS ▸ PCAP** checks a saved `.pcap`/`.pcapng` against every rule, or runs a built-in sample of made-up attacks. Findings are written one JSON line at a time to `loot\wids\wids.json`, ready for a SIEM — the **[tools/wids](tools/wids)** folder has Wazuh rules, an optional webhook, and a matching Linux sensor that runs the same engine over libpcap. Tune everything in **SETTINGS ▸ WIDS**.
+
+## EXPANSION — modular RF and hardware
+
+A pocket multi-tool packs a Sub-GHz radio, RFID/NFC, IR, GPIO and more into one device. WinPager is a PC, so instead it becomes the **receive-and-analyse bench** for the same radios once you plug in the hardware over USB. **CAPTURE ▸ EXPANSION** detects what's connected and lists every module it knows:
+
+* **Sub-GHz SDR** — RTL-SDR, HackRF, Airspy, LimeSDR → rtl_433, gqrx, SDR#, Universal Radio Hacker
+* **RFID / NFC** — ACR122U, PN532, Proxmark3 → libnfc, the Proxmark client
+* **Infrared** — USB IR transceivers → WinLIRC
+* **Dev boards** — Flipper Zero, ESP32, Raspberry Pi Pico, Arduino → esptool, picotool, a serial terminal
+* **GPIO / JTAG** — FT2232, J-Link, Saleae-style logic analysers → OpenOCD, sigrok
+* **Bluetooth** — Ubertooth and BT adapters
+
+Press **A** on a module to launch the tool that pairs with it, or get a link to download it. Like the rest of WinPager, EXPANSION only drives the **receive / read / decode / identify** side — transmitting a captured signal, cloning a card or injecting keystrokes is left to those specialist tools, run by you.
+
+---
+
 ## Payloads
 
 Put scripts in the `payloads` folder next to WinPager.exe, then press **R** on PAYLOADS:

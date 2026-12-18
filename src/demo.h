@@ -10,7 +10,9 @@
 namespace wp {
 
 // The access points one demo "scan" finds. scanNo counts from 1; one guest network
-// shows up from the third scan on, so NEW / OPEN NETWORK alerts can be seen.
+// shows up from the third scan on, so NEW / OPEN NETWORK alerts can be seen, and an
+// open "evil twin" of HOME-NETWORK from the sixth, for WIDS (WidsSampleTrusted() trusts
+// the real HOME-NETWORK addresses).
 std::vector<ApInfo> DemoAps(int scanNo, int64_t now);
 
 // Packet number n of the demo capture: an Ethernet frame (DLT 1) of a made-up PC's

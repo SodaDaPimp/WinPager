@@ -1,6 +1,7 @@
 // WinPager entry point: window, Direct3D 11, message loop, start-up/shut-down,
 // and a headless --selftest that drives the real subsystems.
 #include "app.h"
+#include "expansion.h"
 #include "location.h"
 #include "oui.h"
 #include "ui.h"
@@ -250,8 +251,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp_, LPARAM lp) {
 
 void EnsureFolders() {
     std::error_code ec;
-    for (const char* d : {"loot", "loot\\captures", "loot\\recon", "loot\\payloads", "loot\\alerts", "payloads",
-                          "payloads\\user", "payloads\\recon", "payloads\\alerts", "assets"})
+    for (const char* d : {"loot", "loot\\captures", "loot\\recon", "loot\\payloads", "loot\\alerts", "loot\\wids",
+                          "loot\\wids\\import", "loot\\wids\\reports", "payloads", "payloads\\user", "payloads\\recon",
+                          "payloads\\alerts", "assets"})
         fs::create_directories(AppPath(d), ec);
 }
 
@@ -260,6 +262,7 @@ void StartBackground() {
     WriteDefaultRingtones();
     WriteDefaultPayloads();
     LoadWatchlist();
+    WidsStart();
     g.Spawn([] {
         G().ouiBusy = true;
         if (!OuiDb::I().Load(OuiFile())) G().Log("vendor list: assets\\oui.txt missing or empty - using built-in names");
@@ -337,6 +340,44 @@ int RunSelfTest() {
     t.Check(OuiDb::I().Count() > 30000 && v.shortName == "Cisco", "vendor database",
             Fmt("%zu entries, 00:00:0C = %s, 02:.. = %s", OuiDb::I().Count(), v.shortName.c_str(),
                 OuiDb::I().Find(random).shortName.c_str()));
+
+    // WIDS rules on the built-in sample (made-up frames and addresses)
+    {
+        std::vector<uint8_t> bytes = MakePcap(127, WidsSamplePackets());
+        size_t pos = 0;
+        PcapReader r([&](uint8_t* d, size_t n) {
+            size_t k = std::min(n, bytes.size() - pos);
+            if (k) memcpy(d, bytes.data() + pos, k);
+            pos += k;
+            return k;
+        });
+        WidsOptions o;
+        o.trusted = WidsSampleTrusted();
+        WidsFileResult res = WidsCheckFile(r, o, nullptr, "sample");
+        std::set<std::string> kinds;
+        for (const WidsEvent& e : res.events) kinds.insert(e.type);
+        t.Check(res.error.empty() && res.events.size() == 16 && kinds.size() == 10, "WIDS rules (built-in sample)",
+                Fmt("%zu findings of %zu kinds in %llu frames", res.events.size(), kinds.size(),
+                    (unsigned long long)res.wifiFrames));
+        size_t trusted, problems;
+        {
+            std::lock_guard<std::mutex> lk(g.widsMx);
+            trusted = g.wids.trusted.size();
+            problems = g.wids.trustProblems.size();
+        }
+        std::error_code ec;
+        t.Check(problems == 0 && fs::is_directory(WidsDir(), ec), "WIDS trusted list and folder",
+                Fmt("%zu trusted, %zu unreadable lines", trusted, problems));
+    }
+
+    // expansion catalog (modular RF / hardware add-ons)
+    {
+        bool ok = ExpCatalog().size() >= 20 && MatchUsbDevice(0x0bda, 0x2838) && MatchUsbDevice(0x2341, 0x9999) &&
+                  !MatchUsbDevice(0x1234, 0x5678);
+        for (const ExpDevice& d : ExpCatalog()) ok = ok && !ToolsFor(d).empty();
+        size_t found = ExpScanHardware().size(); // real USB devices on this PC (0 is fine)
+        t.Check(ok, "expansion catalog", Fmt("%zu devices known, %zu add-ons plugged in now", ExpCatalog().size(), found));
+    }
 
     // recon
     uint64_t gen;

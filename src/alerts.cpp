@@ -20,6 +20,7 @@ static bool EventEnabled(const Config& c, std::string& event) {
     if (event == "client_probe") return c.alertProbe;
     if (event == "handshake_captured") return c.alertHandshake;
     if (event == "deauth_flood_detected") return c.alertDeauth;
+    if (event == "wids_alert") return c.alertWids;
     return true;
 }
 
@@ -39,7 +40,7 @@ static bool HasAlertPayloads(const std::string& event) {
 
 const std::vector<std::string>& AlertEvents() {
     static const std::vector<std::string> kEvents = {"new_ap", "open_ap", "watchlist_seen", "client_probe",
-                                                     "handshake_captured", "deauth_flood_detected"};
+                                                     "handshake_captured", "deauth_flood_detected", "wids_alert"};
     return kEvents;
 }
 
@@ -56,6 +57,23 @@ AlertRec MakeTestAlert(const std::string& event) {
               {"rssi", "-50"}, {"security", sec}, {"test", "1"}};
     if (event == "client_probe" || event == "deauth_flood_detected" || event == "handshake_captured")
         a.vars.push_back({"mac", "02:57:50:00:00:02"});
+    if (event == "deauth_flood_detected")
+        for (auto kv : std::vector<std::pair<std::string, std::string>>{{"wids_type", "deauth_flood"}, {"severity", "high"},
+                                                                       {"source_mac", "02:57:50:00:00:03"},
+                                                                       {"destination_mac", "02:57:50:00:00:02"},
+                                                                       {"ap_mac", bssid}, {"frame_count", "10"}})
+            a.vars.push_back(kv);
+    if (event == "wids_alert") {
+        a.title = "TEST ROGUE AP";
+        a.summary = Fmt("'%s' from unknown 02:57:50:00:00:09 (OPEN)  (test)", ssid.c_str());
+        a.detail = "This is a made-up WIDS alert for trying payloads.\nSSID: " + ssid + "\nRogue BSSID: 02:57:50:00:00:09";
+        for (auto kv : std::vector<std::pair<std::string, std::string>>{{"wids_type", "unauthorized_ap_bssid"},
+                                                                       {"severity", "critical"}, {"source", "scan"},
+                                                                       {"rogue_bssid", "02:57:50:00:00:09"},
+                                                                       {"mac_type", "randomized"},
+                                                                       {"security_mode", "OPEN"}})
+            a.vars.push_back(kv);
+    }
     return a;
 }
 

@@ -1,7 +1,7 @@
 # WinPager README pictures, all from made-up data (--demo: no real networks, addresses or location).
 # Run from a scratch copy:
 #   WinPager.exe --demo --uitest uitest_readme.txt          -> uitest\*.png
-# with a config.ini next to it holding  alertNewAp=0  alertOpenAp=1  alertWatch=0
+# with a config.ini next to it holding  alertNewAp=0  alertOpenAp=1  alertWatch=0  alertWids=0
 # (one OPEN NETWORK alert pops up on purpose, on the third scan).
 # Theme pictures: run uitest_readme_theme.txt with theme=1 (amber) and theme=2 (cyan) in config.ini.
 
@@ -99,7 +99,7 @@ wait 200
 shot 16_settings
 
 # PIN lock: set 1234, lock, picture, unlock, remove
-keys down*4,right
+keys down*5,right
 keys a
 wait 200
 text 1234

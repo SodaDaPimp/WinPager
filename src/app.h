@@ -6,6 +6,7 @@
 #include "audio.h"
 #include "config.h"
 #include "recon_types.h"
+#include "wids.h"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -74,6 +75,7 @@ struct CaptureState {
     int64_t started = 0, stopped = 0;
     uint64_t packets = 0, bytes = 0;
     uint64_t mgmt = 0, ctrl = 0, data = 0, beacons = 0, probes = 0, deauths = 0, eapol = 0, handshakes = 0;
+    uint64_t badFcs = 0; // frames the driver marked as damaged (skipped)
     uint64_t arp = 0, ipv4 = 0, ipv6 = 0, tcp = 0, udp = 0, icmp = 0, dns = 0;
     double rate = 0;
     std::deque<FrameRec> recent;              // newest first
@@ -113,6 +115,22 @@ struct RunState {
     int64_t started = 0, ended = 0;
     int exitCode = 0;
     uint64_t gen = 0;
+};
+
+// ------------------------------------------------------------------- WIDS
+struct WidsState {
+    std::deque<WidsEvent> events;           // newest first, at most 500
+    int unread = 0;
+    std::vector<WidsTrust> trusted;         // wids_trusted.txt (made-up networks in --demo)
+    std::vector<std::string> trustProblems; // its lines that could not be read
+    WidsEngine::Stats stats;
+    uint64_t logged = 0;                    // lines written to wids.json this run
+    std::string logError;
+    bool busy = false;                      // a capture file is being checked
+    std::string busyName;
+    int busyPct = 0;
+    std::string lastReport, lastSummary;
+    uint64_t gen = 0;                       // bumps on every change
 };
 
 // ---------------------------------------------------------------- dialogs
@@ -210,6 +228,10 @@ struct App {
     std::atomic<bool> ouiBusy{false};
     std::atomic<bool> gpsBusy{false};   // Settings > RECON > Check location
 
+    // WIDS (wids_live.cpp)
+    std::mutex widsMx;
+    WidsState wids;
+
     // watchlist (SSIDs or BSSIDs, lower-case)
     std::mutex watchMx;
     std::vector<std::string> watch;
@@ -253,6 +275,24 @@ void RaiseAlert(AlertRec a);
 fs::path AlertPayloadDir();
 const std::vector<std::string>& AlertEvents();       // new_ap, open_ap, ...
 AlertRec MakeTestAlert(const std::string& event);   // for trying alert payloads
+
+// WIDS (wids_live.cpp): wireless intrusion detection; it only listens
+void WidsStart();                                  // loads the trusted list
+void WidsOnScan(const std::vector<ApInfo>& aps);   // recon worker, after each scan, no lock held
+// capture worker, no lock held. settling: the capture just started (its first findings
+// about the airspace - open / unknown APs - are listed and logged without a pager alert)
+void WidsOnFrame(const Dot11Frame& f, int64_t tMs, bool truncated, bool settling);
+bool WidsCheckCaptureFile(const fs::path& file, std::string& msg); // background; a dialog at the end
+bool WidsCheckSample(std::string& msg);            // writes and checks loot\wids\wids_sample.pcap
+void WidsCancelFile();
+void WidsClearEvents();
+fs::path WidsDir();                                // loot\wids
+fs::path WidsTrustedFile();                        // wids_trusted.txt beside WinPager.exe
+fs::path WidsLogFile();                            // loot\wids\wids.json (demo_wids.json in --demo)
+void WidsReloadTrusted();
+bool WidsAddTrusted(const std::vector<WidsTrust>& add, std::string& msg);
+bool WidsReplaceTrusted(const WidsTrust& old, const WidsTrust* now, std::string& msg); // now == nullptr: remove
+std::vector<fs::path> WidsCaptureFiles();          // .pcap / .pcapng / .cap, newest first
 
 // payloads (payloads.cpp)
 std::vector<PayloadInfo> ScanPayloads();        // payloads\user

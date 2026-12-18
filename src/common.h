@@ -21,7 +21,7 @@ namespace wp {
 namespace fs = std::filesystem;
 
 constexpr const char* kAppName = "WinPager";
-constexpr const char* kAppVersion = "1.3";
+constexpr const char* kAppVersion = "1.4";
 
 std::wstring Widen(const std::string& utf8);
 std::string Narrow(const std::wstring& wide);

@@ -37,6 +37,9 @@ const DemoApDef kAps[] = {
     {"Neighbors_WiFi", "10:DA:43:88:02:5B", 2462, -83, "WPA2", "PSK", "Wi-Fi 4", -1, -1, false, 1},
     {"RaspberryPi-Lab", "E4:5F:01:3D:9C:44", 2437, -86, "WPA2", "PSK", "Wi-Fi 4", 0, -1, false, 1},
     {"Guest-Lounge", "00:18:0A:7B:40:02", 5240, -71, "OPEN", "", "Wi-Fi 5", 6, 14, false, 3},
+    // From the sixth scan an open copy of HOME-NETWORK from another (made-up, randomized)
+    // address: an "evil twin" for the WIDS screen to catch.
+    {"HOME-NETWORK", "DA:A1:19:4E:22:90", 2437, -80, "OPEN", "", "Wi-Fi 4", 0, -1, false, 6},
 };
 
 // ---- packet building (network byte order)
@@ -242,6 +245,8 @@ std::vector<ApInfo> DemoAps(int scanNo, int64_t now) {
         a.quality = std::clamp(2 * (a.rssi + 100), 0, 100);
         a.security = d.security;
         a.akm = d.akm;
+        std::string sec = d.security;
+        a.pmf = sec == "WPA3" ? 3 : sec == "WPA2/WPA3" ? 2 : sec == "OPEN" ? 0 : 1;
         a.phy = d.phy;
         a.beaconMs = 102;
         a.stations = d.stations;

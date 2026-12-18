@@ -178,6 +178,7 @@ ScanResult DoScan(HANDLE h, ScanWait& wait) {
             ap.quality = (int)e.uLinkQuality;
             ap.security = SecurityLabel((e.usCapabilityInformation & 0x0010) != 0, ie);
             ap.akm = AkmLabel(ie);
+            ap.pmf = e.ulIeSize ? PmfLevel(ie) : -1;
             ap.phy = (ie.ht || ie.vht || ie.he || ie.eht) ? PhyLabel(ie, ap.band) : PhyFromType((int)e.dot11BssPhyType, ap.band);
             ap.beaconMs = (int)(e.usBeaconPeriod * 1024 / 1000);
             if (ie.hasBssLoad) { ap.stations = ie.stationCount; ap.utilPct = ie.channelUtilPct; }
@@ -217,7 +218,8 @@ void ReconMain() {
             // is ~1 s old, whatever the auto-scan setting, to feed its live signal graph.
             auto isDue = [&] {
                 if (g.reconFast) return TickMs() >= nextFast;
-                bool wanted = g.reconOnScreen || cfg.backgroundRecon;
+                // WIDS watching scans keeps them going in the background too.
+                bool wanted = g.reconOnScreen || cfg.backgroundRecon || (cfg.widsOn && cfg.widsScans);
                 return wanted && cfg.reconInterval > 0 && TickMs() >= nextAuto;
             };
             g.reconCv.wait_for(lk, std::chrono::milliseconds(400), [&] { return g.quitting || g.scanRequest || isDue(); });
@@ -257,6 +259,8 @@ void ReconMain() {
             res = DoScan(h, wait);
         }
         std::vector<AlertRec> alerts;
+        std::vector<ApInfo> widsAps; // a copy for WIDS, checked after the lock is let go
+        bool widsScan = false;
         int count = 0;
         {
             std::lock_guard<std::mutex> lk(g.reconMx);
@@ -305,6 +309,8 @@ void ReconMain() {
                     while (hist.size() > kRssiHistoryMax) hist.pop_front();
                 }
                 SortAps(res.aps, cfg.reconSort);
+                widsScan = true;
+                if (cfg.widsOn && cfg.widsScans) widsAps = res.aps;
                 rs.aps = std::move(res.aps);
                 rs.baselineDone = true;
             }
@@ -315,6 +321,7 @@ void ReconMain() {
         }
         g.reconCv.notify_all();
         for (auto& a : alerts) RaiseAlert(a);
+        if (widsScan && cfg.widsOn && cfg.widsScans) WidsOnScan(widsAps);
         if (manual) {
             if (res.problem == ReconProblem::None) {
                 PlaySfx(Sfx::ScanDone);

@@ -1,6 +1,7 @@
 // The pager: a 480x222 LCD drawn pixel-exact at 1x/2x/3x, the case with
 // D-pad, A/B, power button and LEDs, and every screen of the device.
 #include "ui.h"
+#include "expansion.h"
 #include "location.h"
 #include "oui.h"
 #include "recon_export.h"
@@ -173,6 +174,12 @@ struct UiState {
     uint64_t padHoldAt = 0, padRepeatAt = 0;
     // on-screen button repeat
     std::map<std::string, uint64_t> holdStart, holdRepeat;
+    // EXPANSION tab: plugged-in add-ons, rescanned every few seconds
+    std::vector<ExpFound> exp;
+    uint64_t expAt = 0;
+    // WIDS > PCAP: capture files found on disk, cached
+    std::vector<fs::path> widsFiles;
+    uint64_t widsFilesAt = 0;
     // --uitest presses
     Input injected;
 };
@@ -997,7 +1004,7 @@ std::string ApDetailScreen(const Lcd& l, Input& in) {
         row(y, "SIGNAL", Fmt("%d dBm   link quality %d%%%s", a.rssi, a.quality, visible ? "" : "   (not in last scan)"), visible ? t.fg : t.warn);
         l.Bars(452, y + 1, a.rssi, t.fg, Scale(t.dim, 0.6f));
         y += 13;
-        row(y, "SECURITY", a.security + (a.akm.empty() ? "" : "   (" + a.akm + ")"), a.security == "OPEN" ? t.bad : t.fg); y += 13;
+        row(y, "SECURITY", a.security + (a.akm.empty() ? "" : "   (" + a.akm + ")") + (a.pmf >= 0 ? std::string("   PMF ") + PmfLabel(a.pmf) : ""), a.security == "OPEN" ? t.bad : t.fg); y += 13;
         row(y, "STANDARD", a.phy + Fmt("   beacon %d ms", a.beaconMs) + (a.country.empty() ? "" : "   country " + a.country), t.fg); y += 13;
         if (a.stations >= 0) { row(y, "LOAD", Fmt("%d clients   %d%% airtime busy", a.stations, a.utilPct), t.fg); y += 13; }
         row(y, "SEEN", Fmt("%d scan%s   first %s   last %s ago", a.timesSeen, a.timesSeen == 1 ? "" : "s", TimeOfDay(a.firstSeen).c_str(), AgoText(UnixNow() - a.lastSeen).c_str()), t.fg);
@@ -1039,7 +1046,8 @@ std::string ApDetailScreen(const Lcd& l, Input& in) {
                                      "> SAVE SNAPSHOT + SIGNAL HISTORY: JSON  (J)",
                                      "> COPY BSSID",
                                      "> COPY ALL DETAILS",
-                                     "> RESCAN NOW   (R)"};
+                                     "> RESCAN NOW   (R)",
+                                     "> TRUST THIS AP FOR WIDS (NOT A ROGUE)"};
     int act = ListView(l, in, s.sel, s.scroll, (int)acts.size(), 2, 35, LW - 8, 206, nullptr,
                        [&](int i, float yy, bool sel) { l.Text(6, yy, sel ? t.hiFg : t.fg, acts[i]); }, false);
     switch (act) {
@@ -1071,12 +1079,100 @@ std::string ApDetailScreen(const Lcd& l, Input& in) {
         g.SetStatus("DETAILS COPIED");
         break;
     case 6: RequestScan(true); g.SetStatus("SCANNING..."); Click(Sfx::Confirm); break;
+    case 7: {
+        if (a.hidden || a.ssid.empty()) { g.SetStatus("A HIDDEN NETWORK CAN'T BE TRUSTED BY NAME"); break; }
+        std::string ssid = a.ssid, bssid = a.bssidStr;
+        AskConfirm("TRUST THIS AP?", "Add to the WIDS trusted list:\n" + ssid + "\n" + bssid +
+                   "\nThis name from any other address is then a ROGUE AP.", "TRUST", "CANCEL", [ssid, bssid] {
+            std::string msg;
+            WidsAddTrusted({{bssid, false, ssid, {}}}, msg);
+            G().SetStatus(ToUpper(ssid) + ": " + ToUpper(msg));
+        });
+        break;
+    }
     default: break;
     }
     return "A: SELECT   < >: TABS   B: BACK";
 }
 
 // --------------------------------------------------------------- capture
+// ------------------------------------------------------------- expansion
+// A on an add-on: pick one of its outside tools to launch (receive / analyse), or read
+// what the pair can do. WinPager never transmits; sending is left to those tools.
+void OpenExpDevice(const ExpDevice& d) {
+    auto tools = ToolsFor(d);
+    auto dlg = std::make_shared<Dialog>();
+    dlg->kind = DlgKind::Picker;
+    dlg->title = d.product;
+    std::vector<std::string> names;
+    for (const ExpTool* tp : tools) {
+        bool gui = tp->exe[0] == 0;
+        dlg->items.push_back((gui ? std::string("GET ") : std::string("LAUNCH ")) + tp->name + "  -  " + tp->desc);
+        names.push_back(tp->name);
+    }
+    dlg->items.push_back("WHAT CAN WINPAGER DO WITH IT?");
+    std::string can = d.can, catWhat = ExpCatWhat(d.cat), tx = ExpCatTx(d.cat), prod = d.product;
+    dlg->onDone = [names, can, catWhat, tx, prod](bool ok, int sel, const std::string&) {
+        if (!ok) return;
+        if (sel >= (int)names.size()) {
+            std::string body = catWhat + std::string("\n\nWinPager: ") + can;
+            if (!tx.empty()) body += std::string("\n\n") + tx;
+            ShowMessage(prod, body);
+            return;
+        }
+        std::string why;
+        if (ExpLaunchTool(names[sel], "", why)) {
+            G().SetStatus("LAUNCHED " + ToUpper(names[sel]));
+        } else if (why.find("http") != std::string::npos) {
+            std::string url = why.substr(why.find("http"));
+            AskConfirm(prod, ToUpper(names[sel]) + " is not installed.\nOpen its download page?", "OPEN", "CANCEL",
+                       [url] { ShellOpen(url); });
+        } else {
+            G().SetStatus(ToUpper(why));
+        }
+    };
+    PushDialog(dlg);
+}
+
+std::string ExpansionTab(const Lcd& l, Input& in, ScrState& s) {
+    App& g = G();
+    const Theme& t = Th();
+    if (TickMs() - U.expAt > 4000 || s.arg == "rescan") {
+        U.exp = ExpScanHardware();
+        U.expAt = TickMs();
+        if (s.arg == "rescan") { g.SetStatus(Fmt("HARDWARE SCAN: %zu ADD-ON%s", U.exp.size(), U.exp.size() == 1 ? "" : "S")); s.arg.clear(); }
+    }
+    struct Row { int kind; std::string a, b; const ExpDevice* dev; ImU32 col; }; // kind 0 action, 1 header, 2 device
+    std::vector<Row> rows;
+    rows.push_back({0, Fmt("> RESCAN FOR HARDWARE   (%zu plugged in now)", U.exp.size()), "", nullptr, t.fg});
+    if (!U.exp.empty()) {
+        rows.push_back({1, "PLUGGED IN NOW", "", nullptr, t.accent});
+        for (const ExpFound& f : U.exp)
+            rows.push_back({2, "  " + Fit(f.name, 44), f.idText + (f.comPort.empty() ? "" : "  " + f.comPort), f.known, t.good});
+    }
+    rows.push_back({1, "MODULES WINPAGER KNOWS  (plug one in by USB)", "", nullptr, t.accent});
+    ExpCat lastCat = (ExpCat)-1;
+    for (const ExpDevice& d : ExpCatalog()) {
+        if (d.cat != lastCat) { rows.push_back({1, std::string("- ") + ExpCatName(d.cat), "", nullptr, t.dim}); lastCat = d.cat; }
+        rows.push_back({2, std::string("  ") + d.vendor + " " + d.product, "", &d, t.fg});
+    }
+    int act = ListView(l, in, s.sel, s.scroll, (int)rows.size(), 2, 35, LW - 8, 206,
+        [&](int i) { return rows[i].kind != 1; },
+        [&](int i, float y, bool sel) {
+            const Row& r = rows[i];
+            l.Text(6, y, r.kind == 1 ? r.col : sel ? t.hiFg : r.col, r.a);
+            if (!r.b.empty()) l.TextR(LW - 12, y, sel ? t.hiFg : t.dim, r.b);
+        }, true, RH, true);
+    if (act >= 0) {
+        Row& r = rows[act];
+        if (r.kind == 0) s.arg = "rescan";
+        else if (r.kind == 2 && r.dev) OpenExpDevice(*r.dev);
+    }
+    int sel = std::clamp(s.sel, 0, (int)rows.size() - 1);
+    if (rows[sel].kind == 2 && rows[sel].dev) return std::string("CAN: ") + rows[sel].dev->can;
+    return "A: TOOLS FOR THIS ADD-ON   < >: TABS   B: BACK";
+}
+
 std::string CaptureScreen(const Lcd& l, Input& in) {
     App& g = G();
     const Theme& t = Th();
@@ -1098,8 +1194,9 @@ std::string CaptureScreen(const Lcd& l, Input& in) {
     if (in.b) { Pop(); return ""; }
     std::string right = c.running ? Fmt("%.0f pkt/s", c.rate) : "";
     int oldTab = s.tab;
-    Tabs(l, in, {"SETUP", "LIVE", "FRAMES", "LINUX VM"}, s.tab, 17, right);
+    Tabs(l, in, {"SETUP", "LIVE", "FRAMES", "LINUX VM", "EXPANSION"}, s.tab, 17, right);
     if (s.tab != oldTab) { s.sel = 0; s.scroll = 0; }
+    if (s.tab == 4) return ExpansionTab(l, in, s); // modular RF / hardware add-ons
 
     // selected adapter (remembered in settings)
     int devIdx = -1;
@@ -1728,21 +1825,29 @@ std::string TextViewScreen(const Lcd& l, Input& in, const std::vector<std::strin
 }
 
 // ---------------------------------------------------------------- alerts
-std::string AlertsScreen(const Lcd& l, Input& in) {
+ImU32 WidsSevColor(WidsSev sev, bool sel) {
+    const Theme& t = Th();
+    if (sel) return t.hiFg;
+    switch (sev) {
+    case WidsSev::Critical:
+    case WidsSev::High: return t.bad;
+    case WidsSev::Medium: return t.warn;
+    case WidsSev::Low: return t.accent;
+    default: return t.dim;
+    }
+}
+
+// ALERTS tab 0: the plain alert log (what it always was).
+std::string AlertsListTab(const Lcd& l, Input& in) {
     App& g = G();
     const Theme& t = Th();
     ScrState& s = Top();
-    if (in.b) { Pop(); return ""; }
     std::vector<AlertRec> al;
     {
         std::lock_guard<std::mutex> lk(g.alertMx);
         al.assign(g.alerts.begin(), g.alerts.end());
         g.alertsUnread = 0;
     }
-    Config cfg = g.cfg;
-    int on = cfg.alertNewAp + cfg.alertOpenAp + cfg.alertWatch + cfg.alertProbe + cfg.alertHandshake + cfg.alertDeauth;
-    l.Text(4, 18, t.dim, Fmt("%zu alerts this session   %d of 6 alert types on (SETTINGS > ALERTS)", al.size(), on));
-    l.Fill(0, 32, LW, 1, Scale(t.dim, 0.6f));
     int count = 2 + (int)al.size();
     int act = ListView(l, in, s.sel, s.scroll, count, 2, 35, LW - 8, 206, nullptr, [&](int i, float y, bool sel) {
         ImU32 fg = sel ? t.hiFg : t.fg, dim = sel ? t.hiFg : t.dim;
@@ -1764,10 +1869,225 @@ std::string AlertsScreen(const Lcd& l, Input& in) {
         ShowMessage(a.title, DateTimeText(a.t) + "\n\n" + a.detail);
     }
     if (al.empty()) {
-        l.TextC(LW / 2, 100, t.dim, "No alerts yet. RECON raises NEW NETWORK alerts once");
-        l.TextC(LW / 2, 114, t.dim, "the first scan is done; CAPTURE raises the others.");
+        l.TextC(LW / 2, 100, t.dim, "No alerts yet. RECON raises NEW NETWORK alerts once the");
+        l.TextC(LW / 2, 114, t.dim, "first scan is done; CAPTURE and WIDS raise the others.");
     }
-    return "A: OPEN   B: BACK";
+    return "A: OPEN   < >: TABS   B: BACK";
+}
+
+// ALERTS tab 1: WIDS findings (rogue AP, deauth flood, spoofed signal, weak AP ...).
+std::string WidsTab(const Lcd& l, Input& in) {
+    App& g = G();
+    const Theme& t = Th();
+    ScrState& s = Top();
+    std::deque<WidsEvent> evs;
+    WidsEngine::Stats st;
+    uint64_t logged = 0;
+    std::string logErr, busyName, summary;
+    bool busy = false;
+    int busyPct = 0;
+    {
+        std::lock_guard<std::mutex> lk(g.widsMx);
+        evs = g.wids.events;
+        st = g.wids.stats;
+        logged = g.wids.logged;
+        logErr = g.wids.logError;
+        busy = g.wids.busy;
+        busyName = g.wids.busyName;
+        busyPct = g.wids.busyPct;
+        summary = g.wids.lastSummary;
+        g.wids.unread = 0;
+    }
+    Config cfg = g.cfg;
+    std::string stat = !cfg.widsOn ? "WIDS IS OFF  (SETTINGS > WIDS)"
+                                   : Fmt("scans %s  frames %s  %llu logged  %llu frames  %llu scans",
+                                         OnOff(cfg.widsScans).c_str(), OnOff(cfg.widsFrames).c_str(),
+                                         (unsigned long long)logged, (unsigned long long)st.frames,
+                                         (unsigned long long)st.scans);
+    l.Text(4, 34, cfg.widsOn ? t.dim : t.warn, Fit(stat, 72));
+    if (!logErr.empty()) l.TextR(LW - 4, 34, t.bad, "LOG ERR");
+    int count = 1 + (int)evs.size();
+    int act = ListView(l, in, s.sel, s.scroll, count, 2, 47, LW - 8, 206, nullptr, [&](int i, float y, bool sel) {
+        if (i == 0) { l.Text(6, y, sel ? t.hiFg : t.fg, "> CLEAR WIDS EVENTS"); return; }
+        const WidsEvent& e = evs[i - 1];
+        l.Text(6, y, sel ? t.hiFg : t.dim, TimeOfDay(e.tMs / 1000));
+        l.Text(64, y, WidsSevColor(e.sev, sel), PadRight(WidsSevTag(e.sev), 5));
+        l.Text(104, y, sel ? t.hiFg : t.fg, PadRight(e.title, 14));
+        l.Text(200, y, sel ? t.hiFg : t.dim, Fit(e.summary, 39));
+    });
+    if (act == 0) {
+        WidsClearEvents();
+        g.SetStatus("WIDS EVENTS CLEARED");
+    } else if (act >= 1) {
+        const WidsEvent& e = evs[act - 1];
+        ShowMessage(e.title, DateTimeText(e.tMs / 1000) + "\n\n" + WidsDetailText(e));
+    }
+    if (busy) l.Text(4, 194, t.accent, Fit(Fmt("Checking %s... %d%%", busyName.c_str(), busyPct), 72));
+    else if (evs.empty())
+        l.TextC(LW / 2, 110, t.dim, cfg.widsOn ? "No findings yet. WIDS watches scans and captures."
+                                               : "Turn WIDS on in SETTINGS > WIDS.");
+    return "A: DETAILS   < >: TABS   B: BACK";
+}
+
+// ALERTS tab 2: the trusted-network list (what counts as yours).
+std::string TrustedTab(const Lcd& l, Input& in) {
+    App& g = G();
+    const Theme& t = Th();
+    ScrState& s = Top();
+    std::vector<WidsTrust> trusted;
+    std::vector<std::string> probs;
+    {
+        std::lock_guard<std::mutex> lk(g.widsMx);
+        trusted = g.wids.trusted;
+        probs = g.wids.trustProblems;
+    }
+    l.Text(4, 34, t.dim, Fmt("%zu trusted network%s. A trusted name from an unlisted address = ROGUE AP.",
+                             trusted.size(), trusted.size() == 1 ? "" : "s"));
+    const int head = 3;
+    int count = head + (int)trusted.size();
+    int act = ListView(l, in, s.sel, s.scroll, count, 2, 47, LW - 8, 200, nullptr, [&](int i, float y, bool sel) {
+        ImU32 fg = sel ? t.hiFg : t.fg;
+        if (i == 0) { l.Text(6, y, fg, "> ADD A NETWORK FROM THE LAST SCAN"); return; }
+        if (i == 1) { l.Text(6, y, fg, g.demo ? "> EDIT LIST  (demo: made-up, read-only)" : "> EDIT wids_trusted.txt IN NOTEPAD"); return; }
+        if (i == 2) { l.Text(6, y, fg, "> RELOAD FROM FILE"); return; }
+        const WidsTrust& w = trusted[i - head];
+        l.Text(6, y, sel ? t.hiFg : t.accent, PadRight(w.bssid + (w.wildcard ? "*" : ""), 20));
+        std::string note = w.ssid;
+        if (!w.freqs.empty()) note += Fmt("  (locked to %zu freq)", w.freqs.size());
+        l.Text(180, y, sel ? t.hiFg : t.fg, Fit(note, 46));
+    });
+    if (act == 0) {
+        std::vector<ApInfo> aps;
+        {
+            std::lock_guard<std::mutex> lk(g.reconMx);
+            aps = g.recon.aps;
+        }
+        std::vector<std::string> ssids;
+        for (const ApInfo& a : aps)
+            if (!a.hidden && !a.ssid.empty() && std::find(ssids.begin(), ssids.end(), a.ssid) == ssids.end())
+                ssids.push_back(a.ssid);
+        if (ssids.empty()) {
+            g.SetStatus("NO SCAN YET - OPEN RECON FIRST");
+        } else {
+            auto dlg = std::make_shared<Dialog>();
+            dlg->kind = DlgKind::Picker;
+            dlg->title = "TRUST WHICH NETWORK?";
+            for (const std::string& n : ssids) dlg->items.push_back(n);
+            dlg->onDone = [ssids, aps](bool ok, int sel, const std::string&) {
+                if (!ok || sel < 0 || sel >= (int)ssids.size()) return;
+                const std::string& name = ssids[sel];
+                std::vector<WidsTrust> add;
+                for (const ApInfo& a : aps)
+                    if (!a.hidden && a.ssid == name) add.push_back({a.bssidStr, false, name, {}});
+                std::string msg;
+                WidsAddTrusted(add, msg);
+                G().SetStatus(ToUpper(name) + ": " + ToUpper(msg));
+            };
+            PushDialog(dlg);
+        }
+    } else if (act == 1) {
+        if (g.demo) {
+            g.SetStatus("DEMO: THE TRUSTED LIST IS MADE-UP");
+        } else {
+            ShellOpen("notepad.exe", "\"" + PathToUtf8(WidsTrustedFile()) + "\"");
+            g.SetStatus("SAVE IN NOTEPAD, THEN RELOAD", 6000);
+        }
+    } else if (act == 2) {
+        WidsReloadTrusted();
+        g.SetStatus("TRUSTED LIST RELOADED");
+    } else if (act >= head) {
+        WidsTrust w = trusted[act - head];
+        AskConfirm("REMOVE?", "Stop trusting\n" + w.bssid + (w.wildcard ? "*" : "") + "\n" + w.ssid + "?", "REMOVE", "KEEP", [w] {
+            std::string msg;
+            WidsReplaceTrusted(w, nullptr, msg);
+            G().SetStatus(ToUpper(msg));
+        });
+    }
+    if (!probs.empty()) l.Text(4, 203, t.warn, Fit(Fmt("%zu line(s) in the file could not be read - EDIT to fix", probs.size()), 72));
+    return "A: ADD / EDIT / REMOVE   < >: TABS   B: BACK";
+}
+
+// ALERTS tab 3: check a saved capture file (.pcap / .pcapng / .cap) against the rules.
+std::string PcapTab(const Lcd& l, Input& in) {
+    App& g = G();
+    const Theme& t = Th();
+    ScrState& s = Top();
+    bool busy;
+    std::string busyName, summary;
+    int busyPct;
+    {
+        std::lock_guard<std::mutex> lk(g.widsMx);
+        busy = g.wids.busy;
+        busyName = g.wids.busyName;
+        busyPct = g.wids.busyPct;
+        summary = g.wids.lastSummary;
+    }
+    if (TickMs() - U.widsFilesAt > 2500 || s.arg == "refresh") {
+        U.widsFiles = WidsCaptureFiles();
+        U.widsFilesAt = TickMs();
+        s.arg.clear();
+    }
+    l.Text(4, 34, t.dim, "Check a monitor-mode capture against every rule. Drop files in loot\\wids\\import.");
+    const int head = 2;
+    int count = head + (int)U.widsFiles.size();
+    int act = ListView(l, in, s.sel, s.scroll, count, 2, 47, LW - 8, 192, nullptr, [&](int i, float y, bool sel) {
+        ImU32 fg = sel ? t.hiFg : t.fg;
+        if (i == 0) { l.Text(6, y, fg, "> SCAN THE BUILT-IN SAMPLE  (MADE-UP ATTACKS)"); return; }
+        if (i == 1) { l.Text(6, y, fg, "> OPEN THE IMPORT FOLDER"); return; }
+        const fs::path& f = U.widsFiles[i - head];
+        l.Text(6, y, fg, Fit(PathToUtf8(f.filename()), 40));
+        std::error_code ec;
+        l.TextR(LW - 12, y, sel ? t.hiFg : t.dim, HumanBytes(fs::file_size(f, ec)));
+    });
+    if (busy) {
+        g.SetStatus("");
+    }
+    if (act == 0) {
+        std::string msg;
+        if (WidsCheckSample(msg)) { g.SetStatus("SCANNING THE SAMPLE..."); Click(Sfx::Confirm); }
+        else g.SetStatus(ToUpper(msg));
+    } else if (act == 1) {
+        std::error_code ec;
+        fs::create_directories(WidsDir() / "import", ec);
+        ShowInExplorer(WidsDir() / "import");
+    } else if (act >= head) {
+        std::string msg;
+        if (WidsCheckCaptureFile(U.widsFiles[act - head], msg)) { g.SetStatus(ToUpper(msg)); Click(Sfx::Confirm); }
+        else g.SetStatus(ToUpper(msg));
+    }
+    if (busy) l.Text(4, 196, t.accent, Fit(Fmt("Checking %s... %d%%", busyName.c_str(), busyPct), 72));
+    else if (!summary.empty()) {
+        std::vector<std::string> sl = WrapText(summary, 72);
+        l.Text(4, 196, t.dim, sl.empty() ? "" : Fit(sl.back(), 72));
+    } else if (U.widsFiles.empty()) {
+        l.TextC(LW / 2, 120, t.dim, "No capture files yet. Try the built-in sample above.");
+    }
+    return "A: CHECK   < >: TABS   B: BACK";
+}
+
+std::string AlertsScreen(const Lcd& l, Input& in) {
+    App& g = G();
+    ScrState& s = Top();
+    if (in.b) { Pop(); return ""; }
+    int unread = 0, widsUnread = 0;
+    {
+        std::lock_guard<std::mutex> lk(g.alertMx);
+        unread = (int)g.alerts.size();
+    }
+    {
+        std::lock_guard<std::mutex> lk(g.widsMx);
+        widsUnread = (int)g.wids.events.size();
+    }
+    int oldTab = s.tab;
+    std::string right = Fmt("%d alerts  %d WIDS", unread, widsUnread);
+    Tabs(l, in, {"ALERTS", "WIDS", "TRUSTED", "PCAP"}, s.tab, 17, right);
+    if (s.tab != oldTab) { s.sel = 0; s.scroll = 0; s.arg.clear(); }
+    switch (s.tab) {
+    case 1: return WidsTab(l, in);
+    case 2: return TrustedTab(l, in);
+    case 3: return PcapTab(l, in);
+    default: return AlertsListTab(l, in);
+    }
 }
 
 // -------------------------------------------------------------- settings
@@ -1950,11 +2270,47 @@ std::vector<SItem> SettingsItems(int tab) {
         toggle("New probing client (capture)", c.alertProbe, [](Config& x) { x.alertProbe = !x.alertProbe; });
         toggle("Handshake seen (capture)", c.alertHandshake, [](Config& x) { x.alertHandshake = !x.alertHandshake; });
         toggle("Deauth flood (capture)", c.alertDeauth, [](Config& x) { x.alertDeauth = !x.alertDeauth; });
+        toggle("WIDS finding (rogue AP, spoof, flood)", c.alertWids, [](Config& x) { x.alertWids = !x.alertWids; });
         toggle("Pop up on screen", c.alertPopup, [](Config& x) { x.alertPopup = !x.alertPopup; });
         toggle("Alert sound", c.alertSound, [](Config& x) { x.alertSound = !x.alertSound; });
         toggle("Run alert payloads", c.alertPayloads, [](Config& x) { x.alertPayloads = !x.alertPayloads; });
         break;
-    case 5: // LOCK
+    case 5: { // WIDS (wireless intrusion detection - it only listens)
+        toggle("Wireless intrusion detection", c.widsOn, [](Config& x) { x.widsOn = !x.widsOn; });
+        toggle("Watch Wi-Fi scans", c.widsScans, [](Config& x) { x.widsScans = !x.widsScans; });
+        toggle("Watch captured frames", c.widsFrames, [](Config& x) { x.widsFrames = !x.widsFrames; });
+        toggle("Report weak APs (OPEN/WEP/WPA1)", c.widsWeak, [](Config& x) { x.widsWeak = !x.widsWeak; });
+        toggle("Strict: flag every unlisted AP", c.widsStrict, [](Config& x) { x.widsStrict = !x.widsStrict; });
+        toggle("802.11w PMF audit (your APs)", c.widsPmf, [](Config& x) { x.widsPmf = !x.widsPmf; });
+        choice("Client probe requests", std::vector<std::string>{"OFF", "TRUSTED NAMES", "EVERY NAME"}[c.widsProbes],
+               [](int d) { SetCfg([&](Config& x) { x.widsProbes = (x.widsProbes + d + 3) % 3; }); });
+        choice("Deauth flood: frames", Fmt("%d", c.widsDeauthCount), [cycle](int d) {
+            SetCfg([&](Config& x) { x.widsDeauthCount = cycle(x.widsDeauthCount, {5, 10, 15, 20, 30, 50, 100}, d); });
+        });
+        choice("Deauth flood: window", Fmt("%dS", c.widsDeauthSec), [cycle](int d) {
+            SetCfg([&](Config& x) { x.widsDeauthSec = cycle(x.widsDeauthSec, {2, 3, 5, 10, 20, 30}, d); });
+        });
+        choice("Signal jump = spoof", Fmt("%d dB", c.widsRssiJump), [cycle](int d) {
+            SetCfg([&](Config& x) { x.widsRssiJump = cycle(x.widsRssiJump, {12, 16, 18, 22, 26, 30, 40}, d); });
+        });
+        choice("Pager alert from", std::vector<std::string>{"", "LOW", "MEDIUM", "HIGH", "CRITICAL"}[std::clamp(c.widsAlertMin, 1, 4)],
+               [](int d) { SetCfg([&](Config& x) { x.widsAlertMin = std::clamp(x.widsAlertMin + d, 1, 4); }); });
+        toggle("Write loot\\wids\\wids.json (SIEM)", c.widsLog, [](Config& x) { x.widsLog = !x.widsLog; });
+        toggle("Also the Windows event log", c.widsEventLog, [](Config& x) { x.widsEventLog = !x.widsEventLog; });
+        choice("Channel hop (monitor capture)", std::vector<std::string>{"OFF", "2.4 GHZ", "2.4 + 5 GHZ"}[std::clamp(c.widsHop, 0, 2)],
+               [](int d) { SetCfg([&](Config& x) { x.widsHop = (x.widsHop + d + 3) % 3; }); });
+        action("Edit trusted networks", [] {
+            if (G().demo) { G().SetStatus("DEMO: TRUSTED LIST IS MADE-UP"); return; }
+            ShellOpen("notepad.exe", "\"" + PathToUtf8(WidsTrustedFile()) + "\"");
+            G().SetStatus("SAVE IN NOTEPAD, THEN RELOAD", 6000);
+        });
+        action("Reload trusted networks", [] { WidsReloadTrusted(); G().SetStatus("TRUSTED LIST RELOADED"); });
+        action("Open WIDS log folder", [] { ShowInExplorer(WidsDir()); });
+        info("Findings appear in ALERTS > WIDS.");
+        info("WIDS only listens; it never transmits.");
+        break;
+    }
+    case 6: // LOCK
         info("PIN", c.pinHash.empty() ? "NOT SET" : "SET");
         action(c.pinHash.empty() ? "Set a PIN" : "Change PIN", [] { StartPin(UiState::PinMode::SetNew); });
         if (!c.pinHash.empty()) action("Remove PIN", [] { StartPin(UiState::PinMode::Remove); });
@@ -1967,7 +2323,7 @@ std::vector<SItem> SettingsItems(int tab) {
         info("Forgot it? Close WinPager and delete the");
         info("pinSalt/pinHash lines in config.ini.");
         break;
-    case 6: { // SYSTEM
+    case 7: { // SYSTEM
         info("Running as", U.elevated ? "ADMINISTRATOR" : "STANDARD USER");
         if (!U.elevated)
             action("Restart as administrator", [] {
@@ -2000,7 +2356,7 @@ std::vector<SItem> SettingsItems(int tab) {
         });
         break;
     }
-    case 7: // HELP
+    case 8: // HELP
         info("D-PAD UP/DOWN", "ARROW KEYS / WHEEL");
         info("D-PAD LEFT/RIGHT", "ARROW KEYS");
         info("A (GREEN) - OK", "A / ENTER / SPACE");
@@ -2011,7 +2367,7 @@ std::vector<SItem> SettingsItems(int tab) {
         info("Drag the case to move the pager.");
         info("An Xbox controller works too (START = power).");
         break;
-    case 8: // ABOUT
+    case 9: // ABOUT
         info(Fmt("WINPAGER %s", kAppVersion), "BY SODADAPIMP");
         info("A pager-style Wi-Fi toolkit for Windows.");
         info("Not made by or affiliated with Hak5.");
@@ -2020,7 +2376,7 @@ std::vector<SItem> SettingsItems(int tab) {
         info("Use only on networks you own or may test.");
         info(c.devMode ? "Developer mode is ON" : "Press A six times here...");
         break;
-    case 9: // DEVELOPER
+    case 10: // DEVELOPER
         toggle("Developer mode", c.devMode, [](Config& x) { x.devMode = !x.devMode; });
         action("Debug log", [] { Push(Scr::DebugLog); });
         action("Reload settings from config.ini", [] {
@@ -2048,14 +2404,17 @@ std::string SettingsScreen(const Lcd& l, Input& in) {
     App& g = G();
     const Theme& t = Th();
     ScrState& s = Top();
-    std::vector<std::string> tabs = {"GENERAL", "DISPLAY", "SOUND", "RECON", "ALERTS", "LOCK", "SYSTEM", "HELP", "ABOUT"};
+    std::vector<std::string> tabs = {"GENERAL", "DISPLAY", "SOUND",  "RECON", "ALERTS", "WIDS",
+                                     "LOCK",    "SYSTEM",  "HELP",   "ABOUT"};
+    const int aboutTab = 9;
+    const float tabH = tabs.size() > 10 ? 17.0f : 18.0f;
     if (g.cfg.devMode) tabs.push_back("DEVELOPER");
     s.tab = std::clamp(s.tab, 0, (int)tabs.size() - 1);
     std::vector<SItem> items = SettingsItems(s.tab);
     const float split = 92;
     // mouse: click a tab
     for (int i = 0; i < (int)tabs.size(); i++) {
-        if ((in.click || in.dbl) && Hover(in, 0, 19.0f + i * 18, split, 18)) {
+        if ((in.click || in.dbl) && Hover(in, 0, 19.0f + i * tabH, split, tabH)) {
             if (s.tab != i) { s.tab = i; s.sel = 0; s.scroll = 0; }
             s.right = true;
             in.click = in.dbl = false;
@@ -2073,12 +2432,12 @@ std::string SettingsScreen(const Lcd& l, Input& in) {
         if (in.right || in.a) {
             s.right = true;
             Click(Sfx::Confirm);
-            if (s.tab == 8 && in.a) { /* fall through to about taps below */ }
+            if (s.tab == aboutTab && in.a) { /* fall through to about taps below */ }
         }
         if (in.b) { Pop(); return ""; }
         in.up = in.down = in.right = false;
         in.wheel = 0;
-        if (s.tab != 8) in.a = false;
+        if (s.tab != aboutTab) in.a = false;
         if ((in.click || in.dbl) && Hover(in, split + 3, 17, LW - split - 3, 190)) s.right = true;
     } else if (in.b) {
         s.right = false;
@@ -2086,9 +2445,9 @@ std::string SettingsScreen(const Lcd& l, Input& in) {
         Eat(in);
     }
     for (int i = 0; i < (int)tabs.size(); i++) {
-        float y = 19.0f + i * 18;
+        float y = 19.0f + i * tabH;
         bool sel = i == s.tab;
-        if (sel) l.Fill(0, y, split, 17, s.right ? Scale(t.hiBg, 0.45f) : t.hiBg);
+        if (sel) l.Fill(0, y, split, tabH - 1, s.right ? Scale(t.hiBg, 0.45f) : t.hiBg);
         l.Text(6, y + 2, sel ? (s.right ? t.fg : t.hiFg) : t.dim, tabs[i]);
     }
     l.Fill(split + 2, 17, 1, 190, t.dim);
@@ -2096,7 +2455,7 @@ std::string SettingsScreen(const Lcd& l, Input& in) {
     bool anySelectable = false;
     for (auto& it : items) anySelectable |= !it.info;
     // About: six presses of A unlock developer mode.
-    if (s.tab == 8 && in.a) {
+    if (s.tab == aboutTab && in.a) {
         uint64_t now = TickMs();
         if (now - U.aboutTapAt > 3000) U.aboutTaps = 0;
         U.aboutTapAt = now;

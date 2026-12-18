@@ -24,8 +24,10 @@ static std::string Printable(const uint8_t* p, size_t n) {
 static uint16_t Le16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint16_t Be16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | p[1]); }
 
-// RSN and WPA elements share a layout: version, group suite, pairwise list, AKM list.
-static void ParseSuiteElement(const uint8_t* p, size_t n, const uint8_t oui[3], std::vector<uint32_t>& akms) {
+// RSN and WPA elements share a layout: version, group suite, pairwise list, AKM list
+// (RSN then has a capabilities field: PMF bits).
+static void ParseSuiteElement(const uint8_t* p, size_t n, const uint8_t oui[3], std::vector<uint32_t>& akms,
+                              bool* capsPresent = nullptr, uint16_t* caps = nullptr) {
     size_t off = 2;                 // version
     if (n < off + 4) return;
     off += 4;                       // group cipher
@@ -38,6 +40,10 @@ static void ParseSuiteElement(const uint8_t* p, size_t n, const uint8_t oui[3], 
     for (size_t i = 0; i < ac && off + 4 <= n; i++, off += 4) {
         if (memcmp(p + off, oui, 3) == 0) akms.push_back(p[off + 3]);
         else akms.push_back(0x100 | p[off + 3]); // vendor-specific AKM, kept but flagged
+    }
+    if (caps && off == 10 + pc * 4 + ac * 4 && off + 2 <= n) { // every AKM was there, then 2 bytes of capabilities
+        *caps = Le16(p + off);
+        if (capsPresent) *capsPresent = true;
     }
 }
 
@@ -71,7 +77,12 @@ IeInfo ParseIes(const uint8_t* p, size_t n) {
             break;
         case 45: ie.ht = true; break;
         case 191: ie.vht = true; break;
-        case 48: ie.rsn = true; ParseSuiteElement(b, len, kRsnOui, ie.rsnAkms); break;
+        case 48:
+            if (!ie.rsn) { // only the first RSN element counts
+                ie.rsn = true;
+                ParseSuiteElement(b, len, kRsnOui, ie.rsnAkms, &ie.rsnCapsPresent, &ie.rsnCaps);
+            }
+            break;
         case 221:
             if (len >= 4 && memcmp(b, kWpaOui, 3) == 0 && b[3] == 1) {
                 ie.wpa = true;
@@ -154,6 +165,24 @@ std::string PhyLabel(const IeInfo& ie, int band) {
     return band == 5 ? "802.11a" : "802.11g";
 }
 
+int PmfLevel(const IeInfo& ie) {
+    if (!ie.rsn) return 0;
+    bool mfpc = (ie.rsnCaps & 0x0080) != 0, mfpr = (ie.rsnCaps & 0x0040) != 0;
+    if (mfpc && mfpr) return 3;
+    if (mfpc) return 2;
+    return 1; // MFPR without MFPC is not allowed by the standard: treat it as off
+}
+
+const char* PmfLabel(int level) {
+    switch (level) {
+    case 0: return "NONE";
+    case 1: return "OFF";
+    case 2: return "OPTIONAL";
+    case 3: return "REQUIRED";
+    default: return "?";
+    }
+}
+
 int FreqToChannel(int mhz) {
     if (mhz == 2484) return 14;
     if (mhz >= 2412 && mhz <= 2472) return (mhz - 2407) / 5;
@@ -203,7 +232,10 @@ RadiotapInfo ParseRadiotap(const uint8_t* d, size_t n) {
         off = (off + a - 1) & ~(a - 1);
         if (off + kFields[bit].size > len) { r.ok = true; return r; }
         const uint8_t* f = d + off;
-        if (bit == 1) r.fcsAtEnd = (f[0] & 0x10) != 0;
+        if (bit == 1) {
+            r.fcsAtEnd = (f[0] & 0x10) != 0;
+            r.badFcs = (f[0] & 0x40) != 0;
+        }
         if (bit == 3) r.freq = Le16(f);
         if (bit == 5) { r.hasSignal = true; r.dbm = (int8_t)f[0]; }
         off += kFields[bit].size;
@@ -246,6 +278,7 @@ bool ParseDot11(int dlt, const uint8_t* d, size_t n, Dot11Frame& f) {
         f.hasSignal = rt.hasSignal;
         f.dbm = rt.dbm;
         f.freq = rt.freq;
+        f.badFcs = rt.badFcs;
     } else if (dlt != 105) {
         return false;
     }
@@ -272,8 +305,11 @@ bool ParseDot11(int dlt, const uint8_t* d, size_t n, Dot11Frame& f) {
     f.hasAddr2 = f.hasAddr3 = true;
 
     if (f.type == 0) {
-        const uint8_t* body = p + 24;
-        size_t bl = len - 24;
+        // Order bit on a management frame = a 4-byte HT Control field follows the header.
+        size_t mh = (fc1 & 0x80) ? 28 : 24;
+        if (len < mh) return false;
+        const uint8_t* body = p + mh;
+        size_t bl = len - mh;
         switch (f.subtype) {
         case 8:
         case 5:

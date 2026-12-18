@@ -5,10 +5,12 @@
 #include "common.h"
 #include "config.h"
 #include "demo.h"
+#include "expansion.h"
 #include "oui.h"
 #include "pcap_file.h"
 #include "recon_export.h"
 #include "vm_guide.h"
+#include "wids.h"
 #include "wifi_parse.h"
 #include <algorithm>
 #include <cstdio>
@@ -547,6 +549,589 @@ static void TestDemo() {
     CHECK(p0.size() == 14 + 20 + 20 && p0[12] == 0x08 && p0[13] == 0x00);
 }
 
+// ---------------------------------------------------------------- WIDS
+static int CountType(const std::vector<WidsEvent>& ev, const char* type) {
+    int n = 0;
+    for (const WidsEvent& e : ev) n += e.type == type;
+    return n;
+}
+static const WidsEvent* FindType(const std::vector<WidsEvent>& ev, const char* type) {
+    for (const WidsEvent& e : ev)
+        if (e.type == type) return &e;
+    return nullptr;
+}
+static PcapReader MemReader(const std::vector<uint8_t>& data, size_t& pos) {
+    return PcapReader([&data, &pos](uint8_t* dst, size_t n) {
+        size_t k = std::min(n, data.size() - pos);
+        if (k) memcpy(dst, data.data() + pos, k);
+        pos += k;
+        return k;
+    });
+}
+static WidsFileResult CheckBytes(const std::vector<uint8_t>& data, const WidsOptions& o) {
+    size_t pos = 0;
+    PcapReader r = MemReader(data, pos);
+    return WidsCheckFile(r, o, nullptr, "pcap");
+}
+static void Be32(Bytes& b, uint32_t v) { Put(b, {(int)(v >> 24), (int)((v >> 16) & 0xFF), (int)((v >> 8) & 0xFF), (int)(v & 0xFF)}); }
+static void Le32(Bytes& b, uint32_t v) { Put(b, {(int)(v & 0xFF), (int)((v >> 8) & 0xFF), (int)((v >> 16) & 0xFF), (int)(v >> 24)}); }
+static void Le16(Bytes& b, uint16_t v) { Put(b, {v & 0xFF, v >> 8}); }
+
+static void TestWidsParse() {
+    // RSN capabilities -> 802.11w PMF level
+    Bytes ies;
+    PutIe(ies, 48, Rsn({2})); // caps 0x0080: capable, not required
+    IeInfo ie = ParseIes(ies.data(), ies.size());
+    CHECK(ie.rsn && ie.rsnCapsPresent);
+    CHECK_EQ(ie.rsnCaps, (uint16_t)0x0080);
+    CHECK_EQ(PmfLevel(ie), 2);
+    ies[ies.size() - 2] = 0xC0;
+    CHECK_EQ(PmfLevel(ParseIes(ies.data(), ies.size())), 3);
+    ies[ies.size() - 2] = 0x00;
+    CHECK_EQ(PmfLevel(ParseIes(ies.data(), ies.size())), 1);
+    Bytes noCaps;
+    Bytes r = Rsn({2});
+    r.resize(r.size() - 2);
+    PutIe(noCaps, 48, r);
+    ie = ParseIes(noCaps.data(), noCaps.size());
+    CHECK(ie.rsn && !ie.rsnCapsPresent);
+    CHECK_EQ(PmfLevel(ie), 1);
+    Bytes oneByte;
+    r.push_back(0xC0); // half a capabilities field: not trusted
+    PutIe(oneByte, 48, r);
+    CHECK(!ParseIes(oneByte.data(), oneByte.size()).rsnCapsPresent);
+    // two pairwise ciphers and two AKMs move the capabilities field
+    Bytes two;
+    PutIe(two, 48, {1, 0, 0x00, 0x0F, 0xAC, 4, 2, 0, 0x00, 0x0F, 0xAC, 4, 0x00, 0x0F, 0xAC, 2, 2, 0, 0x00, 0x0F, 0xAC, 2,
+                    0x00, 0x0F, 0xAC, 8, 0xC0, 0x00});
+    ie = ParseIes(two.data(), two.size());
+    CHECK_EQ(ie.rsnAkms.size(), (size_t)2);
+    CHECK_EQ(PmfLevel(ie), 3);
+    CHECK_EQ(PmfLevel(IeInfo()), 0);
+    CHECK_EQ(std::string(PmfLabel(2)), std::string("OPTIONAL"));
+    CHECK_EQ(std::string(PmfLabel(-1)), std::string("?"));
+
+    // Order bit set: a 4-byte HT Control field follows the management header
+    Bytes b = Beacon("HTC-NET", false, 6, Rsn({2}), true, false);
+    b[1] |= 0x80;
+    b.insert(b.begin() + 24, {0x11, 0x22, 0x33, 0x44});
+    Dot11Frame f;
+    CHECK(ParseDot11(105, b.data(), b.size(), f));
+    CHECK(f.kind == FrameKind::Beacon);
+    CHECK_EQ(f.ie.ssid, std::string("HTC-NET"));
+    CHECK_EQ(PmfLevel(f.ie), 2);
+
+    // radiotap "bad FCS" flag
+    Bytes rt = Radiotap(2437, -50, true);
+    rt[8] |= 0x40;
+    Bytes beacon = Beacon("BAD", false, 6, Bytes(), false, false);
+    rt.insert(rt.end(), beacon.begin(), beacon.end());
+    Put(rt, {1, 2, 3, 4});
+    Dot11Frame g;
+    CHECK(ParseDot11(127, rt.data(), rt.size(), g));
+    CHECK(g.badFcs);
+    CHECK_EQ(g.ie.ssid, std::string("BAD"));
+    rt[8] &= (uint8_t)~0x40;
+    Dot11Frame h;
+    CHECK(ParseDot11(127, rt.data(), rt.size(), h) && !h.badFcs);
+}
+
+static void TestWidsText() {
+    WidsTrust t;
+    std::string why;
+    CHECK(ParseTrustLine("  A0-40-A0-5C-21-7D   My Home Wifi \r", t, &why));
+    CHECK_EQ(t.bssid, std::string("a0:40:a0:5c:21:7d"));
+    CHECK_EQ(t.ssid, std::string("My Home Wifi"));
+    CHECK(!t.wildcard);
+    CHECK_EQ(TrustLine(t), std::string("a0:40:a0:5c:21:7d  My Home Wifi"));
+    CHECK(ParseTrustLine("aa:bb:cc:*\tOffice", t, &why) && t.wildcard && t.bssid == "aa:bb:cc:");
+    CHECK(ParseTrustLine("b4:fb:e4:62:a8:1* OfficeNet", t, &why) && t.bssid == "b4:fb:e4:62:a8:1");
+    CHECK(!ParseTrustLine("aa:bb* X", t, &why) && !why.empty());
+    CHECK(!ParseTrustLine("zz:bb:cc:dd:ee:ff X", t, &why) && !why.empty());
+    CHECK(!ParseTrustLine("aa:bb:cc:dd:ee:ff", t, &why) && why.find("SSID") != std::string::npos);
+    CHECK(!ParseTrustLine("# a0:40:a0:5c:21:7d Home", t, &why) && why.empty());
+    CHECK(!ParseTrustLine("   ", t, &why) && why.empty());
+    CHECK(ParseTrustLine("a0:40:a0:5c:21:7d freq=2437,5180,2437 Home Net", t, &why));
+    CHECK(t.ssid == "Home Net" && t.freqs == std::vector<int>({2437, 5180}));
+    CHECK_EQ(TrustLine(t), std::string("a0:40:a0:5c:21:7d  freq=2437,5180  Home Net"));
+    WidsTrust back;
+    CHECK(ParseTrustLine(TrustLine(t), back, &why) && SameTrust(back, t) && back.freqs == t.freqs);
+    CHECK(!ParseTrustLine("a0:40:a0:5c:21:7d freq=2437,9999 Home", t, &why) && why.find("9999") != std::string::npos);
+    CHECK(!ParseTrustLine("a0:40:a0:5c:21:7d freq=6 Home", t, &why) && !why.empty()); // a channel, not MHz
+    CHECK(!ParseTrustLine("a0:40:a0:5c:21:7d freq=2437", t, &why) && why.find("SSID") != std::string::npos);
+    CHECK_EQ(ChannelToFreq(6, 2), 2437);
+    CHECK_EQ(ChannelToFreq(14, 2), 2484);
+    CHECK_EQ(ChannelToFreq(36, 5), 5180);
+    CHECK_EQ(ChannelToFreq(37, 6), 6135);
+    CHECK_EQ(ChannelToFreq(15, 2), 0);
+    std::vector<std::string> probs;
+    auto list = ParseTrustText("\xEF\xBB\xBF# trusted\r\na0:40:a0:5c:21:7d Home\r\nnope Home\r\nA0:40:A0:5C:21:7D Home\r\n"
+                               "a0:40:a0:5c:21:7e Home 5G",
+                               &probs);
+    CHECK_EQ(list.size(), (size_t)2);
+    CHECK_EQ(probs.size(), (size_t)1);
+    if (!probs.empty()) CHECK(probs[0].rfind("line 3:", 0) == 0);
+    if (list.size() == 2) CHECK_EQ(list[1].ssid, std::string("Home 5G"));
+    CHECK(ParseTrustLine("\xEF\xBB\xBF" "a0:40:a0:5c:21:7d Home", t, &why));
+
+    WidsEngine eng;
+    WidsOptions o;
+    o.trusted = WidsSampleTrusted();
+    eng.Configure(o);
+    CHECK_EQ(eng.TrustOf("OfficeNet", "b4:fb:e4:62:a8:1f"), 1);
+    CHECK_EQ(eng.TrustOf("OfficeNet", "b4:fb:e4:62:a8:20"), 2);
+    CHECK_EQ(eng.TrustOf("HOME-NETWORK", "a0:40:a0:5c:21:7d"), 1);
+    CHECK_EQ(eng.TrustOf("HOME-NETWORK", "a0:40:a0:5c:21:7e"), 2);
+    CHECK_EQ(eng.TrustOf("home-network", "a0:40:a0:5c:21:7d"), 0); // SSIDs are case-sensitive
+    uint8_t rnd[6] = {0xDA, 1, 2, 3, 4, 5}, fixed[6] = {0x8C, 1, 2, 3, 4, 5};
+    CHECK(IsRandomMac(rnd) && !IsRandomMac(fixed));
+    CHECK_EQ(WidsMac(rnd), std::string("da:01:02:03:04:05"));
+
+    CHECK_EQ(Iso8601Utc(1796126400000LL), std::string("2026-12-01T12:00:00.000Z"));
+    CHECK_EQ(Iso8601Utc(951782400123LL), std::string("2000-02-29T00:00:00.123Z"));
+    CHECK_EQ(Iso8601Utc(0), std::string("1970-01-01T00:00:00.000Z"));
+    CHECK_EQ(Iso8601Utc(-1), std::string("1969-12-31T23:59:59.999Z"));
+    CHECK_EQ(Iso8601Utc(4102444800000LL), std::string("2100-01-01T00:00:00.000Z"));
+    CHECK_EQ(JsonEscape("a\"b\\c\n\x01\t"), std::string("a\\\"b\\\\c\\n\\u0001\\t"));
+    CHECK_EQ(JsonEscape("caf\xC3\xA9 \xFF!"), std::string("caf\xC3\xA9 ?!"));
+    CHECK_EQ(JsonEscape("\xE2\x82"), std::string("??")); // cut-off UTF-8
+    CHECK_EQ(std::string(BandName(2437)), std::string("2.4GHz"));
+    CHECK_EQ(std::string(BandName(5745)), std::string("5GHz"));
+    CHECK_EQ(std::string(BandName(6135)), std::string("6GHz"));
+    CHECK_EQ(std::string(BandName(0)), std::string("unknown"));
+    CHECK_EQ(std::string(DeauthReasonText(7)), std::string("class 3 frame from a non-associated station"));
+
+    WidsEvent e;
+    e.tMs = 1796126400250LL;
+    e.sev = WidsSev::High;
+    e.type = "deauth_flood";
+    e.title = "DEAUTH FLOOD";
+    e.summary = "12 deauth \"frames\"";
+    e.source = "capture";
+    e.freq = 2437;
+    e.channel = 6;
+    e.hasRssi = true;
+    e.rssi = -40;
+    e.Str("src_mac", "a0:40:a0:5c:21:7d");
+    e.Num("frame_count", 12);
+    e.Num("ratio", 0.5, 2);
+    e.Bool("broadcast", false);
+    CHECK_EQ(e.Get("frame_count"), std::string("12"));
+    CHECK_EQ(e.Get("missing"), std::string());
+    std::string j = WidsJson(e, "winpager", "windows", "");
+    CHECK(j.rfind("{\"@timestamp\":\"2026-12-01T12:00:00.250Z\",\"sensor\":\"winpager\",\"host_os\":\"windows\"", 0) == 0);
+    CHECK(j.find("\"severity\":\"high\",\"event_type\":\"deauth_flood\"") != std::string::npos);
+    CHECK(j.find("\"rf\":{\"band\":\"2.4GHz\",\"freq_mhz\":2437,\"channel\":6,\"rssi_dbm\":-40}") != std::string::npos);
+    CHECK(j.find("\"frame_count\":12,\"ratio\":0.50,\"broadcast\":false") != std::string::npos);
+    CHECK(j.find("\"message\":\"DEAUTH FLOOD: 12 deauth \\\"frames\\\"\"}") != std::string::npos);
+    CHECK(j.find("interface") == std::string::npos);
+    CHECK(WidsJson(e, "s", "linux", "wlan0mon").find("\"interface\":\"wlan0mon\"") != std::string::npos);
+    CHECK(j.find('\n') == std::string::npos);
+    CHECK(WidsDetailText(e).find("Channel: 6  (2.4GHz, 2437 MHz)") != std::string::npos);
+}
+
+static void TestWidsSample() {
+    std::vector<PcapPacket> pk = WidsSamplePackets();
+    CHECK_EQ(pk.size(), (size_t)201);
+    std::vector<uint8_t> file = MakePcap(127, pk);
+    WidsOptions o;
+    o.trusted = WidsSampleTrusted();
+    WidsFileResult res = CheckBytes(file, o);
+    CHECK(res.error.empty());
+    CHECK_EQ(res.packets, (uint64_t)pk.size());
+    CHECK_EQ(res.wifiFrames, (uint64_t)pk.size());
+    CHECK_EQ(res.dlt, 127);
+    CHECK_EQ(res.firstMs, 1796126400000LL);
+    CHECK_EQ(res.events.size(), (size_t)16);
+    CHECK_EQ(CountType(res.events, "weak_ap_security"), 5);
+    CHECK_EQ(CountType(res.events, "ap_channel_mismatch"), 1);
+    CHECK_EQ(CountType(res.events, "unknown_bssid_detected"), 0); // strict mode is off
+    CHECK_EQ(CountType(res.events, "pmf_optional_audit"), 1);
+    CHECK_EQ(CountType(res.events, "pmf_disabled_audit"), 1);
+    CHECK_EQ(CountType(res.events, "unauthorized_ap_bssid"), 2);
+    CHECK_EQ(CountType(res.events, "security_mismatch"), 1);
+    CHECK_EQ(CountType(res.events, "rssi_spoof_anomaly"), 1);
+    CHECK_EQ(CountType(res.events, "deauth_flood"), 1);
+    CHECK_EQ(CountType(res.events, "disassoc_flood"), 1);
+    CHECK_EQ(CountType(res.events, "trusted_ssid_probe_leak"), 2);
+    CHECK_EQ(CountType(res.events, "client_probe_request"), 0);
+    CHECK_EQ(res.stats.protectedDrops, (uint64_t)20);
+    CHECK_EQ(res.stats.badFcs, (uint64_t)1);
+    bool ordered = true;
+    for (size_t i = 1; i < res.events.size(); i++) ordered &= res.events[i - 1].tMs <= res.events[i].tMs;
+    CHECK(ordered);
+    for (const WidsEvent& e : res.events) {
+        if (e.type != "unauthorized_ap_bssid") continue;
+        bool twin = e.Get("rogue_bssid") == "da:a1:19:4e:22:90";
+        bool karma = e.Get("rogue_bssid") == "02:13:37:c0:ff:ee";
+        CHECK(twin || karma);
+        CHECK(e.sev == WidsSev::Critical);
+        CHECK_EQ(e.Get("mac_type"), std::string("randomized"));
+        if (twin) CHECK(e.Get("ssid") == "HOME-NETWORK" && e.Get("seen_in") == "beacon" && e.Get("security_mode") == "OPEN");
+        if (karma) CHECK(e.Get("ssid") == "HOME-NETWORK-5G" && e.Get("seen_in") == "probe_response");
+    }
+    if (const WidsEvent* e = FindType(res.events, "pmf_disabled_audit")) {
+        CHECK_EQ(e->Get("bssid"), std::string("b4:fb:e4:62:a8:10"));
+        CHECK(e->sev == WidsSev::Medium);
+        CHECK_EQ(e->freq, 5745);
+        CHECK_EQ(e->channel, 149);
+    }
+    if (const WidsEvent* e = FindType(res.events, "security_mismatch")) {
+        CHECK_EQ(e->Get("expected_security"), std::string("WPA2/WPA3"));
+        CHECK_EQ(e->Get("seen_security"), std::string("OPEN"));
+    }
+    if (const WidsEvent* e = FindType(res.events, "rssi_spoof_anomaly")) {
+        CHECK_EQ(e->Get("bssid"), std::string("a0:40:a0:5c:21:7d"));
+        CHECK_EQ(e->Get("observed_dbm"), std::string("-15"));
+        CHECK(e->hasRssi && e->rssi == -15);
+    }
+    if (const WidsEvent* e = FindType(res.events, "deauth_flood")) {
+        CHECK_EQ(e->Get("dst_mac"), std::string("8c:ec:4b:5a:10:23"));
+        CHECK_EQ(e->Get("frame_count"), std::string("10"));
+        CHECK_EQ(e->Get("reason_code"), std::string("7"));
+        CHECK_EQ(e->Get("broadcast"), std::string("false"));
+    }
+    if (const WidsEvent* e = FindType(res.events, "disassoc_flood")) {
+        CHECK_EQ(e->Get("dst_mac"), std::string("multiple"));
+        CHECK_EQ(e->Get("receivers"), std::string("12"));
+    }
+    int high = 0, med = 0;
+    for (const WidsEvent& e : res.events)
+        if (e.type == "trusted_ssid_probe_leak") (e.sev == WidsSev::High ? high : med)++;
+    CHECK(high == 1 && med == 1);
+    std::set<std::string> weak;
+    for (const WidsEvent& e : res.events)
+        if (e.type == "weak_ap_security") {
+            weak.insert(e.Get("bssid") + " " + e.Get("weakness"));
+            CHECK(e.sev == (e.Get("weakness") == "wpa1" ? WidsSev::Medium : WidsSev::High));
+        }
+    CHECK(weak.count("00:18:0a:7b:33:c1 open") && weak.count("00:1b:a9:3c:7e:51 wep") &&
+          weak.count("28:57:be:0a:6c:19 wpa1") && weak.count("da:a1:19:4e:22:90 open") &&
+          weak.count("a0:40:a0:5c:21:7d open"));
+    if (const WidsEvent* e = FindType(res.events, "ap_channel_mismatch")) {
+        CHECK_EQ(e->Get("bssid"), std::string("b4:fb:e4:62:a8:10"));
+        CHECK_EQ(e->Get("observed_freq_mhz"), std::string("5260"));
+        CHECK_EQ(e->Get("expected_freqs_mhz"), std::string("[5745]"));
+        CHECK_EQ(e->channel, 52);
+        CHECK(WidsJson(*e, "winpager", "windows", "").find("\"expected_freqs_mhz\":[5745],") != std::string::npos);
+    }
+    CHECK(WidsFileSummary(res, "sample").find("3 CRITICAL  9 HIGH  3 MEDIUM  1 LOW  0 INFO") != std::string::npos);
+
+    WidsOptions all = o;
+    all.probes = 2;
+    WidsFileResult r2 = CheckBytes(file, all);
+    CHECK_EQ(r2.events.size(), (size_t)17);
+    CHECK_EQ(CountType(r2.events, "client_probe_request"), 1);
+    WidsOptions none = o;
+    none.probes = 0;
+    none.pmfAudit = false;
+    CHECK_EQ(CheckBytes(file, none).events.size(), (size_t)12);
+    none.weakAps = false;
+    CHECK_EQ(CheckBytes(file, none).events.size(), (size_t)7);
+    WidsOptions untrusted;
+    WidsFileResult r3 = CheckBytes(file, untrusted); // nothing trusted: the floods and the weak APs
+    CHECK_EQ(r3.events.size(), (size_t)7);
+    WidsOptions strictO = o;
+    strictO.strictAllowlist = true; // + every address not on the list (not the rogue copies: they have their own rule)
+    WidsFileResult rst = CheckBytes(file, strictO);
+    CHECK_EQ(rst.events.size(), (size_t)19);
+    CHECK_EQ(CountType(rst.events, "unknown_bssid_detected"), 3);
+    WidsOptions strict = o;
+    strict.deauthCount = 50; // 40 frames: below the line
+    WidsFileResult r4 = CheckBytes(file, strict);
+    CHECK_EQ(CountType(r4.events, "deauth_flood"), 0);
+    CHECK_EQ(CountType(r4.events, "disassoc_flood"), 0);
+    WidsOptions noFrames = o;
+    noFrames.frameRules = false;
+    CHECK(CheckBytes(file, noFrames).events.empty());
+
+    // a capture that stopped mid-write: everything before the cut is still checked
+    std::vector<uint8_t> cut(file.begin(), file.begin() + (long)(file.size() - 7));
+    WidsFileResult rc = CheckBytes(cut, o);
+    CHECK(rc.error.empty());
+    CHECK_EQ(rc.packets, (uint64_t)pk.size() - 1);
+    // snap length shorter than the frames: security is not judged from half a beacon
+    std::vector<PcapPacket> shortPk = pk;
+    for (PcapPacket& p : shortPk)
+        if (p.data.size() > 60) p.data.resize(60);
+    WidsFileResult rs = CheckBytes(MakePcap(127, shortPk), o);
+    CHECK_EQ(CountType(rs.events, "security_mismatch"), 0);
+    CHECK_EQ(CountType(rs.events, "pmf_optional_audit"), 0);
+    CHECK_EQ(CountType(rs.events, "deauth_flood"), 1);
+
+    // an Ethernet capture is read but has nothing for WIDS
+    std::vector<PcapPacket> eth(1);
+    eth[0].dlt = 1;
+    eth[0].tUs = 1796126400000000LL;
+    eth[0].data = DemoPacket(4);
+    WidsFileResult re = CheckBytes(MakePcap(1, eth), o);
+    CHECK(re.error.empty() && re.packets == 1 && re.wifiFrames == 0 && re.events.empty());
+    CHECK(WidsFileSummary(re, "eth.pcap").find("Ethernet") != std::string::npos);
+    WidsFileResult rg = CheckBytes(std::vector<uint8_t>{'h', 'e', 'l', 'l', 'o', ' ', 'w', 'o', 'r', 'l', 'd'}, o);
+    CHECK(rg.error.find("not a pcap") != std::string::npos);
+    CHECK(!CheckBytes(std::vector<uint8_t>(), o).error.empty());
+}
+
+static void TestWidsFiles() {
+    Bytes frame = Radiotap(2437, -40, false);
+    Bytes bcn = Beacon("NG", false, 6, Rsn({2}), true, false);
+    frame.insert(frame.end(), bcn.begin(), bcn.end());
+
+    // classic pcap, big-endian, nanosecond times
+    Bytes be;
+    Put(be, {0xA1, 0xB2, 0x3C, 0x4D, 0, 2, 0, 4});
+    Be32(be, 0);
+    Be32(be, 0);
+    Be32(be, 65535);
+    Be32(be, 127);
+    Be32(be, 1796126400);
+    Be32(be, 123456789);
+    Be32(be, (uint32_t)frame.size());
+    Be32(be, (uint32_t)frame.size());
+    be.insert(be.end(), frame.begin(), frame.end());
+    size_t pos = 0;
+    PcapReader r = MemReader(be, pos);
+    std::string err;
+    CHECK(r.Begin(err) && !r.IsPcapng());
+    PcapPacket p;
+    CHECK(r.Next(p, err));
+    CHECK_EQ(p.dlt, 127);
+    CHECK_EQ(p.tUs, 1796126400123456LL);
+    CHECK(p.data == frame);
+    CHECK(!r.Next(p, err) && err.empty());
+
+    // pcapng: section, interface (radiotap, nanosecond resolution), enhanced + simple packet blocks
+    Bytes ng;
+    Le32(ng, 0x0A0D0D0A); Le32(ng, 28); Le32(ng, 0x1A2B3C4D); Le16(ng, 1); Le16(ng, 0);
+    Le32(ng, 0xFFFFFFFF); Le32(ng, 0xFFFFFFFF); Le32(ng, 28);
+    Le32(ng, 1); Le32(ng, 28); Le16(ng, 127); Le16(ng, 0); Le32(ng, 0);
+    Le16(ng, 9); Le16(ng, 1); Put(ng, {9, 0, 0, 0}); Le32(ng, 28); // if_tsresol = 10^-9
+    Le32(ng, 0x00000BAD); Le32(ng, 16); Le32(ng, 0); Le32(ng, 16);  // unknown block: skipped
+    uint64_t ns = 1796126400000000000ULL + 5000000;                 // +5 ms
+    size_t padded = (frame.size() + 3) & ~(size_t)3;
+    uint32_t epbLen = (uint32_t)(32 + padded);
+    Le32(ng, 6); Le32(ng, epbLen); Le32(ng, 0); Le32(ng, (uint32_t)(ns >> 32)); Le32(ng, (uint32_t)ns);
+    Le32(ng, (uint32_t)frame.size()); Le32(ng, (uint32_t)frame.size());
+    ng.insert(ng.end(), frame.begin(), frame.end());
+    ng.resize(ng.size() + (padded - frame.size()), 0);
+    Le32(ng, epbLen);
+    uint32_t spbLen = (uint32_t)(16 + padded);
+    Le32(ng, 3); Le32(ng, spbLen); Le32(ng, (uint32_t)frame.size());
+    ng.insert(ng.end(), frame.begin(), frame.end());
+    ng.resize(ng.size() + (padded - frame.size()), 0);
+    Le32(ng, spbLen);
+    pos = 0;
+    PcapReader n = MemReader(ng, pos);
+    CHECK(n.Begin(err) && n.IsPcapng());
+    CHECK(n.Next(p, err));
+    CHECK_EQ(p.dlt, 127);
+    CHECK_EQ(p.tUs, 1796126400005000LL);
+    CHECK(p.data == frame);
+    CHECK(n.Next(p, err));
+    CHECK(p.data == frame && p.tUs == 0);
+    CHECK(!n.Next(p, err) && err.empty());
+    // a packet that names an interface the file never described
+    Bytes badNg(ng.begin(), ng.begin() + 28);
+    Le32(badNg, 6); Le32(badNg, epbLen); Le32(badNg, 0); Le32(badNg, 0); Le32(badNg, 0);
+    Le32(badNg, (uint32_t)frame.size()); Le32(badNg, (uint32_t)frame.size());
+    badNg.insert(badNg.end(), frame.begin(), frame.end());
+    badNg.resize(badNg.size() + (padded - frame.size()), 0);
+    Le32(badNg, epbLen);
+    pos = 0;
+    PcapReader bn = MemReader(badNg, pos);
+    CHECK(bn.Begin(err));
+    CHECK(!bn.Next(p, err) && !err.empty());
+
+    // PPI / Prism / AVS headers in front of 802.11
+    Bytes ppi;
+    Put(ppi, {0, 0, 8, 0, 127, 0, 0, 0});
+    ppi.insert(ppi.end(), frame.begin(), frame.end());
+    size_t skip = 0;
+    CHECK_EQ(Dot11Dlt(192, ppi.data(), ppi.size(), skip), 127);
+    CHECK_EQ(skip, (size_t)8);
+    Bytes avs;
+    Put(avs, {0x80, 0x21, 0x10, 0x01, 0, 0, 0, 64});
+    avs.resize(64, 0);
+    avs.insert(avs.end(), bcn.begin(), bcn.end());
+    CHECK_EQ(Dot11Dlt(163, avs.data(), avs.size(), skip), 105);
+    CHECK_EQ(skip, (size_t)64);
+    Dot11Frame f;
+    CHECK(ParseDot11(105, avs.data() + skip, avs.size() - skip, f) && f.ie.ssid == "NG");
+    CHECK_EQ(Dot11Dlt(1, frame.data(), frame.size(), skip), -1);
+    CHECK_EQ(Dot11Dlt(127, frame.data(), frame.size(), skip), 127);
+    CHECK_EQ(skip, (size_t)0);
+}
+
+static void TestWidsScans() {
+    WidsOptions o;
+    o.trusted = WidsSampleTrusted();
+    WidsEngine eng;
+    eng.Configure(o);
+    std::vector<WidsEvent> ev;
+    auto scan = [&](int64_t t, int rssi, const char* sec, int pmf) {
+        WidsScanAp a;
+        a.ssid = "HOME-NETWORK";
+        const uint8_t m[6] = {0xA0, 0x40, 0xA0, 0x5C, 0x21, 0x7D};
+        memcpy(a.bssid, m, 6);
+        a.freq = 2437;
+        a.rssi = rssi;
+        a.security = sec;
+        a.pmf = pmf;
+        eng.OnScan({a}, t, "scan", ev);
+    };
+    int64_t t = 1796126400000LL;
+    for (int i = 0; i < 10; i++) scan(t += 5000, -50 + (i % 3), "WPA2/WPA3", 3);
+    CHECK(ev.empty()); // PMF required: nothing to report
+    // a louder copy taking turns with the real one
+    for (int i = 0; i < 6; i++) scan(t += 5000, i % 2 ? -50 : -20, "WPA2/WPA3", 3);
+    CHECK_EQ(CountType(ev, "rssi_spoof_anomaly"), 1);
+    // walking away: the level drops once and stays there -> baseline moves, no spoof alert
+    ev.clear();
+    for (int i = 0; i < 8; i++) scan(t += 5000, -80, "WPA2/WPA3", 3);
+    CHECK_EQ(CountType(ev, "rssi_spoof_anomaly"), 0);
+    CHECK_EQ(CountType(ev, "rssi_baseline_moved"), 1);
+    ev.clear();
+    for (int i = 0; i < 4; i++) scan(t += 5000, -79, "WPA2/WPA3", 3);
+    CHECK(ev.empty());
+    // a rogue copy with another address, found by a scan
+    WidsScanAp rogue;
+    rogue.ssid = "OfficeNet";
+    const uint8_t rm[6] = {0x02, 0xAB, 0xCD, 0xEF, 0x01, 0x02};
+    memcpy(rogue.bssid, rm, 6);
+    rogue.freq = 5180;
+    rogue.rssi = -60;
+    rogue.security = "OPEN";
+    rogue.pmf = 0;
+    eng.OnScan({rogue}, t += 5000, "scan", ev);
+    eng.OnScan({rogue}, t += 5000, "scan", ev); // reported once
+    CHECK_EQ(CountType(ev, "unauthorized_ap_bssid"), 1);
+    if (const WidsEvent* e = FindType(ev, "unauthorized_ap_bssid")) {
+        CHECK_EQ(e->Get("seen_in"), std::string("scan"));
+        CHECK_EQ(e->channel, 36);
+    }
+    CHECK_EQ(CountType(ev, "weak_ap_security"), 1); // and it's open
+    // a trusted address on a frequency its line doesn't allow
+    WidsScanAp moved;
+    moved.ssid = "OfficeNet";
+    const uint8_t om[6] = {0xB4, 0xFB, 0xE4, 0x62, 0xA8, 0x10};
+    memcpy(moved.bssid, om, 6);
+    moved.freq = 5180;
+    moved.rssi = -70;
+    moved.security = "WPA2-ENT";
+    moved.pmf = 1;
+    ev.clear();
+    eng.OnScan({moved}, t += 5000, "scan", ev);
+    eng.OnScan({moved}, t += 5000, "scan", ev);
+    CHECK_EQ(CountType(ev, "ap_channel_mismatch"), 1);
+    CHECK_EQ(CountType(ev, "pmf_disabled_audit"), 1);
+    moved.freq = 5745;
+    ev.clear();
+    eng.OnScan({moved}, t += 5000, "scan", ev);
+    CHECK_EQ(CountType(ev, "ap_channel_mismatch"), 0);
+    // a hidden network or an empty name is never "trusted"
+    WidsScanAp hidden = rogue;
+    hidden.ssid = "";
+    hidden.hidden = true;
+    ev.clear();
+    eng.OnScan({hidden}, t += 5000, "scan", ev);
+    CHECK(ev.empty());
+    // a new trusted list forgets what was reported, so it is reported again
+    WidsOptions o2 = o;
+    o2.trusted.push_back({"aa:bb:cc:dd:ee:ff", false, "Spare"});
+    eng.Configure(o2);
+    eng.OnScan({rogue}, t += 5000, "scan", ev);
+    CHECK_EQ(CountType(ev, "unauthorized_ap_bssid"), 1);
+    eng.OnScan({rogue}, t += 5000, "scan", ev);
+    CHECK_EQ(CountType(ev, "unauthorized_ap_bssid"), 1);
+    o2.scanRules = false;
+    eng.Configure(o2);
+    ev.clear();
+    eng.Reset();
+    eng.OnScan({rogue}, t += 5000, "scan", ev);
+    CHECK(ev.empty());
+    CHECK_EQ(eng.GetStats().scans, (uint64_t)0);
+
+    // strict allowlist: every address that isn't listed, hidden ones too
+    WidsEngine st;
+    WidsOptions so;
+    so.trusted = WidsSampleTrusted();
+    so.strictAllowlist = true;
+    st.Configure(so);
+    WidsScanAp n1;
+    n1.ssid = "Neighbors";
+    const uint8_t nm[6] = {0x10, 0xDA, 0x43, 0x88, 0x02, 0x5B};
+    memcpy(n1.bssid, nm, 6);
+    n1.freq = 2462;
+    n1.rssi = -80;
+    n1.security = "WPA2";
+    n1.pmf = 2;
+    WidsScanAp n2 = n1;
+    n2.ssid.clear();
+    n2.hidden = true;
+    n2.bssid[5] = 0x5C;
+    WidsScanAp home;
+    home.ssid = "HOME-NETWORK";
+    const uint8_t hm[6] = {0xA0, 0x40, 0xA0, 0x5C, 0x21, 0x7D};
+    memcpy(home.bssid, hm, 6);
+    home.freq = 2437;
+    home.rssi = -45;
+    home.security = "WPA2/WPA3";
+    home.pmf = 3;
+    ev.clear();
+    st.OnScan({n1, n2, home}, t, "scan", ev);
+    st.OnScan({n1, n2, home}, t + 30000, "scan", ev);
+    CHECK_EQ(ev.size(), (size_t)2);
+    CHECK_EQ(CountType(ev, "unknown_bssid_detected"), 2);
+    if (ev.size() == 2) CHECK(ev[1].Get("ssid").empty() && ev[1].summary.find("<hidden>") == 0);
+
+    // 2.4 GHz: a beacon heard a channel away says its own channel; that one counts
+    WidsEngine adj;
+    WidsOptions ao;
+    ao.trusted = {{"3c:f0:83:db:7f:d8", false, "ADJ", {2437}}};
+    adj.Configure(ao);
+    auto heard = [&](int rxFreq, int dsChannel) {
+        Bytes f = Radiotap(rxFreq, -50, false);
+        Bytes b = Beacon("ADJ", false, dsChannel, Rsn({2, 8}), true, false);
+        f.insert(f.end(), b.begin(), b.end());
+        Dot11Frame d;
+        std::vector<WidsEvent> out;
+        if (ParseDot11(127, f.data(), f.size(), d)) adj.OnFrame(d, t, "capture", out);
+        return CountType(out, "ap_channel_mismatch");
+    };
+    CHECK_EQ(heard(2442, 6), 0);  // ch 6 AP heard while tuned to ch 7
+    CHECK_EQ(heard(2442, 11), 1); // it says channel 11: moved
+}
+
+static void TestExpansion() {
+    // the catalog is sound: every entry has a vendor, product, capability and at least one tool
+    const auto& cat = ExpCatalog();
+    CHECK(cat.size() >= 20);
+    for (const ExpDevice& d : cat) {
+        CHECK(d.vendor && d.vendor[0] && d.product && d.product[0] && d.can && d.can[0] && d.tools && d.tools[0]);
+        CHECK(!ToolsFor(d).empty()); // every named tool resolves
+        CHECK(std::string(ExpCatName(d.cat))[0] != '?');
+    }
+    // exact USB match wins over a vendor family
+    const ExpDevice* rtl = MatchUsbDevice(0x0bda, 0x2838);
+    CHECK(rtl && rtl->cat == ExpCat::SubGhz && std::string(rtl->product).find("RTL-SDR") != std::string::npos);
+    const ExpDevice* hack = MatchUsbDevice(0x1d50, 0x6089);
+    CHECK(hack && std::string(hack->product) == "HackRF One");
+    const ExpDevice* nfc = MatchUsbDevice(0x072f, 0x2200);
+    CHECK(nfc && nfc->cat == ExpCat::NfcRfid);
+    // a vendor-family entry (Arduino) matches any product id
+    const ExpDevice* ard = MatchUsbDevice(0x2341, 0x1234);
+    CHECK(ard && ard->cat == ExpCat::DevBoard && ard->anyPid);
+    const ExpDevice* esp = MatchUsbDevice(0x10c4, 0xea60);
+    CHECK(esp && std::string(esp->tools).find("esptool") != std::string::npos);
+    // an id the catalog doesn't know
+    CHECK(MatchUsbDevice(0x1234, 0x5678) == nullptr);
+    // tool lookup and category text
+    CHECK(FindTool("rtl_433") && std::string(FindTool("rtl_433")->url).rfind("https://", 0) == 0);
+    CHECK(FindTool("nope") == nullptr);
+    CHECK(std::string(ExpCatWhat(ExpCat::SubGhz)).find("Garage") != std::string::npos);
+    CHECK(std::string(ExpCatCan(ExpCat::NfcRfid)).find("UID") != std::string::npos);
+}
+
 int main() {
     TestDemo();
     TestBeacon();
@@ -559,6 +1144,12 @@ int main() {
     TestConfigAndText();
     TestExport();
     TestVmGuide();
+    TestWidsParse();
+    TestWidsText();
+    TestWidsSample();
+    TestWidsFiles();
+    TestWidsScans();
+    TestExpansion();
     printf("%d passed, %d failed\n", gPass, gFails);
     return gFails ? 1 : 0;
 }

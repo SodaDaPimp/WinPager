@@ -1,0 +1,27 @@
+# systemd unit for the WinPager WIDS Linux sensor.
+#   1. Build it:        ./build.sh
+#   2. Copy the binary: sudo cp winpager-wids /usr/local/bin/
+#   3. Trusted list:    sudo mkdir -p /etc/winpager-wids && sudo cp trusted.txt /etc/winpager-wids/
+#   4. Edit the Device= and the interface below to your monitor-mode card.
+#   5. sudo cp winpager-wids.service /etc/systemd/system/ && sudo systemctl enable --now winpager-wids
+#   Reload the trusted list without a restart:  sudo systemctl reload winpager-wids
+[Unit]
+Description=WinPager WIDS passive 802.11 sensor
+After=network.target
+
+[Service]
+Type=simple
+ExecStartPre=/bin/mkdir -p /var/log/winpager-wids
+ExecStart=/usr/local/bin/winpager-wids -i wlan0mon -t /etc/winpager-wids/trusted.txt -o /var/log/winpager-wids/wids.ndjson --hop
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# It only reads frames; no raw transmit. Lock it down.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/log/winpager-wids
+ProtectHome=true
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+
+[Install]
+WantedBy=multi-user.target

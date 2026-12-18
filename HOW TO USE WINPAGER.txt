@@ -1,0 +1,438 @@
+WINPAGER 1.3  -  Created by SodaDaPimp  -  Copyright 2026
+A pager-style Wi-Fi toolkit for Windows: a little handheld "pager" on your desktop
+with a green LCD, a D-pad, A/B buttons, LEDs and a buzzer.
+Home page and updates: https://github.com/SodaDaPimp/WinPager
+
+Not made by or affiliated with Hak5. WinPager only listens (scans, captures,
+logs) - it never attacks, jams or impersonates networks: no deauth, no rogue
+access points.
+Authorized Testing Only: Keep custom payloads and packet capture restricted to
+networks and devices you own or have explicit authorization to test.
+
+
+-------------------------------------------------------------------------------
+1. START IT
+-------------------------------------------------------------------------------
+QUICK START
+  1. Download "WinPager 1.3 - Public Release.zip" from the GitHub page above
+     (Releases, on the right).
+  2. Right-click the zip > Extract All. Open the "WinPager 1.3" folder.
+     Keep everything in that folder together.
+  3. Double-click WinPager.exe. Nothing to install.
+     Windows may say "Windows protected your PC", because the exe is not
+     code-signed: click More info > Run anyway.
+  4. Turn on Wi-Fi and Location in Windows (see WINDOWS SETTINGS below), then
+     open RECON on the pager to see the networks around you.
+  5. Optional: install Npcap (free, npcap.com) for CAPTURE.
+
+On first start WinPager makes these next to itself:
+  config.ini       your settings
+  watchlist.txt    networks to watch for (one SSID or BSSID per line)
+  winpager.log     what happened (Settings > Developer > Debug log)
+  payloads\        payload scripts (samples included): user\, recon\, alerts\
+  loot\            everything WinPager saves
+  ringtones\       RTTTL ringtones (add your own .rtttl files)
+
+Only one WinPager runs at a time; starting it again brings the open one
+forward, even when it is hidden in the tray.
+
+WINDOWS SETTINGS IT NEEDS
+  Wi-Fi on.
+  Location on - Windows 11 only lets programs see nearby Wi-Fi networks when
+  Settings > Privacy & security > Location has BOTH "Location services" and
+  "Let desktop apps access your location" turned on. RECON tells you if not.
+  The same Location switches give payloads this PC's position (pager.get_gps,
+  used by the WiGLE Wardrive payload). Without a GPS receiver Windows works it
+  out from nearby Wi-Fi, usually to within a hundred metres or two.
+  Npcap is only needed for CAPTURE (see below). Everything else works without it.
+
+
+-------------------------------------------------------------------------------
+2. BUTTONS
+-------------------------------------------------------------------------------
+  D-pad              arrow keys, mouse wheel, or click the D-pad
+  A (green) = OK     the A key, Enter or Space
+  B (red)   = back   the B key, Esc or Backspace
+                     (in a text box A and B type letters; use Enter / Esc)
+  POWER (PWR)        P            tap = screen off/on
+                                  tap twice quickly = power menu
+  C / J / R          on RECON and on an access point:
+                     C = save CSV, J = save JSON, R = rescan now
+  R / E              on PAYLOADS: R = reload the payload folders,
+                     E = open the highlighted payload in an editor
+  Ctrl+Shift+P       from ANY program: hide the pager, or bring it back
+  Mouse              click a row to select it, click again (or double-click) to open
+  Xbox controller    D-pad, A, B, START = power
+
+  Drag the case to move the pager. Right-click the case for the window menu.
+  Top right: PIN = always on top, _ = hide to the tray, X = close.
+
+THE TRAY
+  _ hides the pager to the notification area (bottom right, next to the
+  clock; on Windows 11 it may be under the ^ arrow).
+  Click the WinPager tray icon to bring it back. Right-click it for
+  Open / Shut down.
+  While hidden, alerts pop up as Windows notifications, and you are told when
+  a payload is waiting for an answer.
+  Rather have a normal taskbar minimise? Settings > General >
+  "Minimize ( _ ) goes to" > TASKBAR.
+  Ctrl+Shift+P works from anywhere: it hides the pager when it is in front and
+  brings it back otherwise. Turn it off in Settings > General. If another
+  program already uses Ctrl+Shift+P, that row says IN USE.
+
+THE STATUS BAR (top of the screen, right side)
+  clock, battery % (a + means plugged in) or a plug and AC on a PC without a
+  battery, RAM in use on the whole PC, sound, Wi-Fi bars, and LUA / REC / ADM /
+  !alerts when they apply. RAM can be hidden in Settings > Display.
+
+LEDs: PWR on, RF = scanning or capturing, LUA = payload running,
+      ALRT = unread alerts, USR = set by payloads.
+
+
+-------------------------------------------------------------------------------
+3. SCREENS
+-------------------------------------------------------------------------------
+DASHBOARD   Six tiles: Alerts, Payloads, Recon, Capture, Loot, Settings.
+
+RECON       Nearby Wi-Fi from Windows' own scanner (no driver needed).
+  APS       Every access point: signal, channel, security (with key type, e.g.
+            PSK+SAE), vendor, band and Wi-Fi generation. A opens one.
+            > RESCAN NOW (R)
+            > SAVE THIS SCAN TO LOOT: CSV (C) or JSON (J)  - into loot\recon
+  CHANNELS  How crowded each channel is, and the best 2.4 GHz channel (1/6/11).
+  CLIENTS   Phones/laptops seen by CAPTURE (needs monitor mode, see below).
+
+ACCESS POINT (open one from RECON). While this page is open WinPager rescans
+every couple of seconds so the signal graph stays live ("LIVE" top right).
+  INFO      SSID, BSSID, OUI (the maker's part of the BSSID), vendor, channel,
+            band and frequency in MHz, signal in dBm and link quality %,
+            security, Wi-Fi standard, load, when it was seen - and a small
+            signal graph.
+  SIGNAL    Big signal graph (-100 to -30 dBm, newest on the right) with
+            now / min / max / average.
+  ACTIONS   WATCH THIS NETWORK (alert whenever it shows up)
+            RUN A RECON PAYLOAD ON THIS AP (opens PAYLOADS > RECON aimed at it)
+            SAVE SNAPSHOT + SIGNAL HISTORY: CSV (C) or JSON (J)
+              -> loot\recon\ap_<bssid>_<date>_<time>.csv / .json
+            COPY BSSID, COPY ALL DETAILS, RESCAN NOW (R)
+  LEFT/RIGHT switches the tabs. A on INFO or SIGNAL jumps to ACTIONS.
+
+CAPTURE     Packet capture to a .pcap file in loot\captures.
+  Needs Npcap (free): https://npcap.com - while installing, tick
+  "Support raw 802.11 traffic (and monitor mode) for wireless adapters".
+  Then CAPTURE > SETUP > CHECK AGAIN.
+  SETUP  pick the adapter, monitor mode on/off, start/stop.
+  LIVE   packet counters.  FRAMES  beacons, probes, deauths, EAPOL as they arrive.
+  LINUX VM  monitor mode on 2.4 / 5 / 6 GHz when your own card can't do it:
+         a step-by-step guide to passing a USB Wi-Fi adapter (e.g. MediaTek
+         MT7921AU / MT7925U) through to a Linux VM (VirtualBox 7+ or VMware)
+         and capturing with Wireshark there - regulatory domain, monitor mode,
+         channels in MHz, channel hopping, Wireshark filters, troubleshooting.
+         A on a command copies it; the top row opens the guide in Notepad
+         (saved as LINUX VM CAPTURE GUIDE.txt). SETUP's last row opens it too.
+  Monitor mode (seeing other people's Wi-Fi frames, clients, handshakes) only
+  works if your Wi-Fi adapter's driver supports it - many built-in laptop and
+  desktop cards do not. SETUP asks the driver and
+  shows MONITOR MODE  NOT SUPPORTED when it can't; START then records this PC's
+  own traffic on that adapter instead. Check any adapter in a command prompt:
+      netsh wlan show wirelesscapabilities
+  and look for "Network monitor mode : Supported".
+  No monitor mode on your card? See the LINUX VM tab.
+  An adapter that is not connected to a network has nothing to record: pick
+  the one you're online with (often Ethernet) by pressing A on ADAPTER.
+  Monitor mode usually needs WinPager to run as administrator
+  (Settings > System > Restart as administrator).
+
+PAYLOADS    Three tabs (LEFT/RIGHT switches):
+  USER      payloads\user\<category>\  - pick one and press A to run it.
+  RECON     payloads\recon\  - payloads aimed at one access point (the TARGET).
+            > CHOOSE TARGET AP picks it from the last scan, or come here from
+            an access point's ACTIONS. Running one with no target asks for one.
+  ALERTS    payloads\alerts\  - these run by themselves when alerts fire.
+            A runs one now with a made-up test alert so you can see what it does.
+  R reloads all three lists (after you add or change a file).
+  E opens the highlighted payload for editing: your .lua editor if Windows has
+  one set up (VS Code, Notepad++ ...), otherwise Notepad. It never runs it.
+  B stops a running payload. Output is saved to loot\payloads.
+  A payload that reads the buttons (like Snake) gets the D-pad, A and B while it
+  runs; press B twice quickly to stop it anyway.
+
+SAMPLE PAYLOADS (they come with WinPager; open them with E to see how they work)
+  USER > GENERAL
+    Flashlight             the whole screen white (or night red or amber), kept on.
+                           LEFT/RIGHT colour, A hides the text, B turns it off.
+  USER > RECON
+    Open Network Finder    lists networks that have no password
+    Hidden SSID Tracker    lists access points that hide their name
+    Channel Planner        the least crowded 2.4 GHz and 5 GHz channels
+    Channel Recommender    scores 2.4 GHz channels 1, 6 and 11, recommends one
+    Site Survey to CSV     scans several times, saves every network to loot
+    WiGLE Wardrive         passive wardrive: scans every few seconds and writes
+                           each network with this PC's location to
+                           loot\payloads\wigle_<date>.csv in WiGLE's format
+                           (upload it at wigle.net > Uploads, free account).
+                           Uses Windows Location; without it, it asks you to
+                           type the position.
+  USER > NETWORK
+    LAN Neighbors          devices in this PC's ARP cache, with vendors
+    Network Diagnostics    Wi-Fi interface, IP setup and a quick ping (PowerShell)
+    Device Presence Watch  ARP devices, plus phones probing for Wi-Fi (probes
+                           need CAPTURE in monitor mode)
+    Network Thermometer    grades your connection from ICE COLD to ON FIRE:
+                           Wi-Fi signal, router ping, DNS and internet pings
+  USER > CAPTURE
+    Probe Request Report   devices seen probing for networks during CAPTURE
+  USER > EXAMPLES
+    Pager UI Demo          every dialog, the LED, ringtones and vibrate
+    Interactive Audit      asks first, lets you name the report, logs every network
+  USER > GAMES
+    Snake                  arrows steer, A pauses, B quits. Best score is kept.
+  USER > PRANK
+    Noise Maker            police siren, Geiger counter, sonar, UFO and red alert
+                           sounds. LEFT/RIGHT changes the sound, A pauses, B stops.
+  RECON (aimed at one access point)
+    Target AP Profile      everything known about the chosen AP, a fresh reading,
+                           and other radios from the same maker
+    SignalFence            a tripwire for one access point: pick a signal level
+                           (%), and it beeps, vibrates and turns the LED red when
+                           the AP gets stronger than that (someone carrying it
+                           closer, or you walking up to it), then CLEAR when it
+                           drops back. A toggles the sound, B stops.
+  ALERTS (run by themselves)
+    Open Network Alarm     every alert; for OPEN_AP it flashes red, beeps, logs it
+    Log New Networks       new_ap: adds each new network to
+                           loot\alerts\new_networks.csv
+    Handshake Siren        handshake_captured: red USR LED and the urgent tone
+  If you delete a sample, it stays deleted. To get every missing sample back,
+  delete payloads\.samples-installed and restart WinPager.
+
+LOOT        Browse loot\. Text files open on the pager; .pcap files open in
+            Wireshark if it is installed. > OPEN THIS FOLDER IN EXPLORER.
+
+ALERTS      New networks, open networks, watched networks, and (with CAPTURE)
+            probes, WPA handshakes and deauth floods. Choose which ones in
+            Settings > Alerts.
+
+SETTINGS
+  GENERAL   always on top, 24-hour clock, vibrate (shakes the window), screen
+            timeout, where _ minimises to (TRAY or TASKBAR), hide to the tray now,
+            Ctrl+Shift+P on/off
+  DISPLAY   theme (Matrix Green, Amber Phosphor, Cyberpunk Cyan), screen size
+            1x/2x/3x, brightness, scanlines, stats for nerds, RAM in the status bar
+  SOUND     sound, volume, key clicks, alert ringtone
+  RECON     auto-scan interval, background scanning, sort order,
+            update the vendor database (from wireshark.org), CHECK LOCATION NOW
+            (shows what pager.get_gps() would get), edit/reload watchlist
+  ALERTS    which alerts, pop-up, sound, alert payloads
+  LOCK      PIN code (see below)
+  SYSTEM    admin restart, Npcap/Wireshark status, open folders, reset settings
+  HELP      the buttons
+  ABOUT     version. Press A six times here to turn on DEVELOPER mode
+            (debug log, reload settings/payloads, test alert).
+
+
+-------------------------------------------------------------------------------
+4. POWER MENU AND PIN LOCK
+-------------------------------------------------------------------------------
+Tap POWER twice: SCREEN OFF, LOCK, LOCK BUTTONS, STATS FOR NERDS, SHUT DOWN.
+  LOCK BUTTONS ignores every button until you tap POWER twice again.
+
+Settings > Lock > Set a PIN: four digits. UP/DOWN changes a digit, LEFT/RIGHT
+moves, or just type the numbers. Once set, the PIN is asked at start and after
+LOCK. Five wrong tries = 30 second wait.
+Forgot it? Close WinPager, open config.ini in Notepad and delete the
+pinSalt= and pinHash= lines.
+
+
+-------------------------------------------------------------------------------
+5. WRITING PAYLOADS
+-------------------------------------------------------------------------------
+Three kinds, by folder:
+  payloads\user\<category>\   you run them from PAYLOADS > USER
+  payloads\recon\[category\]  you run them against one access point
+  payloads\alerts\            run by themselves when an alert fires (Lua only)
+File types:
+  .lua         runs inside WinPager and can use the pager.* functions below
+  .ps1         runs hidden in PowerShell, its output shows on the pager
+  .bat / .cmd  runs hidden in cmd.exe, same
+Then press R on PAYLOADS (or > RELOAD LIST).
+
+Optional header lines at the top (-- for Lua, # for PowerShell, REM or :: for batch):
+  -- Title: My Payload
+  -- Description: What it does
+  -- Author: you
+  -- Version: 1.0
+
+PowerShell and batch payloads get these environment variables:
+  WINPAGER_HOME  WINPAGER_LOOT  WINPAGER_LOOT_FILE  WINPAGER_PAYLOAD
+  and recon payloads also: TARGET_SSID  TARGET_BSSID  TARGET_VENDOR
+  TARGET_CHANNEL  TARGET_FREQ  TARGET_RSSI  TARGET_AUTH
+  ($env:TARGET_BSSID in PowerShell, %TARGET_BSSID% in batch)
+
+LUA:  pager.xxx(...)
+  log(text)                    print a line (print() works too)
+  sleep(ms)
+  scan()                       fresh Wi-Fi scan; returns the number of access
+                               points, and a problem text or nil
+  get_aps()                    last scan: list of {ssid, bssid, vendor, vendor_long,
+                               channel, band, freq, rssi, signal, security, auth, akm,
+                               hidden, phy, connected, stations, utilization,
+                               first_seen, last_seen, times_seen}
+  get_channel_stats()          per channel {count, max_signal, best_rssi}
+  get_frames()                 recent CAPTURE frames {time, kind, type, mac, vendor,
+                               ssid, info, channel, rssi}  (type "PROBE_REQ" = probe)
+  get_clients()                {mac, vendor, probes, first_seen, last_seen, rssi}
+  get_capture()                capture status and counters
+  get_arp_table()              devices on your LAN (IP, MAC, vendor)
+  get_local_ip()               your IPv4 addresses and gateways
+  vendor(mac)                  maker of a MAC address
+  led(name) / led(r, g, b)     USR LED: red, green, blue, amber, yellow, cyan,
+  set_led(...)                 magenta, purple, orange, white, off   led_off()
+  beep(freq, ms)  ringtone(name or RTTTL)  vibrate(ms or RTTTL)
+  alert(text, title)           message box, waits for A
+  confirm(text)                YES/NO box: true or false
+  prompt(text)                 shows the text and waits for A
+  text_picker(title, default)  text box: the text typed, or "" if cancelled
+  prompt(text, default, title) text box: the text, or nil (older form)
+  pick(title, {items})         list: chosen item (and its number) or nil
+  spinner(text)  spinner_stop()
+  status(text)                 footer message
+  loot_dir()                   this payload's loot folder
+  save_loot(name, text, append)
+  cancelled()                  true once B was pressed
+  get_gps([wait_ms])           this PC's position from Windows Location:
+                               {valid, lat, lon, alt, has_alt, accuracy (metres),
+                               alt_accuracy, time, source ("wifi", "satellite",
+                               "ip"...), error}. Waits up to wait_ms (default 10000).
+                               valid = false and error says why when there is none.
+  draw(text)                   shows text on the run screen instead of the log
+                               (lines split by \n, centred; # dim, * amber,
+                               @ bright). draw("") goes back to the log.
+  get_key([wait_ms])           next button pressed on the run screen: "UP", "DOWN",
+                               "LEFT", "RIGHT", "A", "B", or "" if none (waits up to
+                               wait_ms, default 0). Call it at least once a second
+                               and the buttons go to your payload.
+  fill(name or r, g, b)        fills the run screen with one colour (the text
+                               turns black or white to stay readable); fill() or
+                               fill("off") goes back. The screen stays on while a
+                               payload shows a fill or draw().
+  ping(host [, timeout_ms])    one ping with Windows' own ICMP (no console window):
+                               milliseconds and the IP, or nil and why
+                               ("timed out", "host not found" ...)
+  resolve(host)                DNS lookup: the IPv4 address and milliseconds, or nil
+                               and why
+  run(command [, timeout_ms])  runs a cmd.exe command hidden, to the end: its output
+                               and exit code, or output, nil and why ("timed out").
+                               Default timeout 60 s. B stops it.
+  pager.version  pager.home  pager.payload_dir (the folder this payload is in)
+os.execute(cmd) and io.popen(cmd) work too and also run hidden (no console
+window): os.execute puts the command's output in the payload log; io.popen
+reads it ("r" only - for writing to a command use pager.run).
+Typing in a text box: type on the keyboard, Backspace deletes; or RIGHT adds a
+letter, UP/DOWN changes it, LEFT deletes. A = OK, B = cancel.
+Hak5-style names also work: LOG, ALERT, CONFIRMATION_DIALOG, PROMPT, TEXT_PICKER,
+LIST_PICKER, RINGTONE, VIBRATE, LED, SPINNER, SPINNER_STOP, SLEEP.
+os.exit is switched off; a payload ends when its script ends or B is pressed.
+
+RECON PAYLOADS (Lua) also get the target access point:
+  TARGET_SSID  TARGET_BSSID (also TARGET_MAC)  TARGET_VENDOR  TARGET_CHANNEL
+  TARGET_FREQ  TARGET_RSSI  TARGET_AUTH (also TARGET_ENCRYPTION)
+  and a table "target" with every get_aps() field.
+
+ALERT PAYLOADS
+  Lua files right in payloads\alerts\ run for EVERY alert; files in
+  payloads\alerts\<event>\ run only for that event. Events: new_ap, open_ap,
+  watchlist_seen, client_probe, handshake_captured, deauth_flood_detected.
+  Turn them on or off in Settings > Alerts > alert payloads.
+  They get:
+    ALERT_EVENT    the event in capitals, e.g. "OPEN_AP"
+    ALERT_DETAIL   the alert's full text   (also ALERT_TITLE, ALERT_SUMMARY)
+    alert          a table: event, title, summary, detail, time, plus ssid,
+                   bssid, channel, rssi, security ... for network alerts
+  They cannot ask questions (confirm/prompt/text_picker/pick are skipped) and
+  are stopped after 30 seconds. Their log is loot\alerts\<event>.log; their
+  save_loot() files go to loot\alerts.
+  Try one any time: PAYLOADS > ALERTS > pick it (uses a made-up test alert).
+
+
+-------------------------------------------------------------------------------
+6. CONVERTING HAK5 PAGER PAYLOADS (payload.sh)
+-------------------------------------------------------------------------------
+Payloads written for Hak5's WiFi Pineapple Pager are bash scripts with
+DuckyScript commands. convert_payload.ps1 (next to WinPager.exe) turns them into
+WinPager Lua payloads.
+  Easiest: drag a payload.sh, or a whole folder of them (for example a downloaded
+  copy of the Pager payload library), onto "Convert Pager Payloads.bat".
+  Or double-click it and type or paste the path.
+  From PowerShell:
+    powershell -ExecutionPolicy Bypass -File .\convert_payload.ps1 .\some\payload.sh
+  Options: -Tier user|recon|alerts (default: worked out for you), -OutDir folder,
+           -Force (replace a .lua with the same name that you wrote yourself),
+           -OpenAfter (opens the result in Notepad when it was one file)
+Each payload becomes a .lua in payloads\user\<category>, payloads\recon\... or
+payloads\alerts\<event>, from the folder it was in (library\user\games\... ->
+USER > GAMES) or else from the variables it uses. Then press R on PAYLOADS.
+In a folder it converts every file named payload.sh (other .sh files there are
+usually helpers); a folder with no payload.sh gets every .sh converted.
+
+What converts: LOG (colours are dropped), ALERT, ERROR_DIALOG, PROMPT,
+CONFIRMATION_DIALOG, TEXT / NUMBER / IP / MAC / LIST_PICKER, START_SPINNER /
+STOP_SPINNER, WAIT_FOR_BUTTON_PRESS, WAIT_FOR_INPUT, LED, RINGTONE, VIBRATE,
+GPS_GET; and the bash around them: variables, ${...} forms (defaults, length,
+#  ##  %  %%  /  // trimming and replacing, arrays), $(...), $((...)) maths,
+if/elif/else, [ ] [[ ]] (( )) tests, && and ||, while/until/for (also C-style
+and for f in /root/loot/*.txt), while read ... < file, case, functions with
+$1 $2 and $(function) output, break/continue/return/exit, echo, printf, read,
+sleep, date, cat, ping, mkdir, basename, dirname.
+Pager variables map to WinPager's: $_RECON_SELECTED_AP_SSID -> TARGET_SSID,
+$_RECON_SELECTED_AP_BSSID -> TARGET_BSSID, $_ALERT_HANDSHAKE_SUMMARY ->
+ALERT_SUMMARY, $_ALERT_DENIAL_SOURCE_MAC_ADDRESS -> alert.source_mac and so on.
+/root/loot/... becomes this payload's loot folder; /tmp/... Windows' temp folder.
+
+What does not: Linux tools (iw, airodump-ng, grep, awk, curl ...), pipelines,
+here-documents, and everything that transmits or changes networks (deauth,
+rogue access points, PineAP, DNS spoofing, VPN and SSH setup) - WinPager only
+listens. Those lines stay in the .lua as comments marked -- [PORT-TODO], and
+lines converted on a best guess are marked -- [PORT-CHECK]. The report at the
+end counts them for each file, and every .lua is compiled (not run) by
+WinPager.exe --check-lua, so a file that would not load says FAIL.
+  [ OK ]   converted completely
+  [TODO]   loads and runs, but some lines need a look (search for PORT-TODO)
+  [FAIL]   would not load; the reason is shown
+  [SKIP]   a .lua with that name exists that you wrote (use -Force to replace)
+Running it again replaces its own earlier output, never your files.
+Hak5 details not confirmed: the exact LED and LIST_PICKER arguments and the
+DUCKYSCRIPT_* values; the converter assumes the usual ones and says
+PORT-CHECK where it does.
+
+
+-------------------------------------------------------------------------------
+7. FOR TESTERS
+-------------------------------------------------------------------------------
+  WinPager.exe --selftest            checks everything without a window,
+                                     writes selftest.txt (exit code 0 = all passed)
+  WinPager.exe --check-lua a.lua ... compiles Lua payloads without running them:
+                                     prints OK or ERROR for each (exit code = errors)
+  WinPager.exe --uitest script.txt   presses buttons from a script in a hidden
+                                     pager and saves pictures to uitest\
+                                     (see tools\uitest_all.txt in the source)
+  WinPager.exe --demo                made-up networks, adapters, packets and
+                                     location, to try every screen without Wi-Fi
+                                     (the GitHub pictures were taken this way).
+                                     Runs beside your normal pager.
+  WinPager.exe --instance NAME       a second, separate pager (for testing a
+                                     new version next to the one you use)
+None of these change your settings (they do add files to loot\).
+In the source code, package.ps1 builds the public release zip:
+  powershell -ExecutionPolicy Bypass -File .\package.ps1
+  -> dist\WinPager 1.3 - Public Release.zip
+
+To remove WinPager, close it and delete its folder.
+
+
+-------------------------------------------------------------------------------
+WinPager was created by SodaDaPimp. Copyright 2026 SodaDaPimp.
+https://github.com/SodaDaPimp/WinPager
+Not made by or affiliated with Hak5. "WiFi Pineapple" is Hak5's trademark.
+Uses Dear ImGui and Lua (MIT licences, see THIRD-PARTY NOTICES.txt) and the
+Wireshark vendor list (assets\oui.txt).

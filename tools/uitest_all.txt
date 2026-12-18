@@ -1,0 +1,295 @@
+# WinPager UI walk-through: every screen, dialog and overlay.
+# Run from a scratch copy:  WinPager.exe --uitest uitest_all.txt   -> uitest\*.png + uitest_log.txt
+# Steps: keys up,down*3,a,b,p,bksp,c,j,r | text 1234 | wait ms | shot name
+# Cursor counts assume the 1.3 sample payloads (adding samples shifts them).
+# Put a config.ini with alertNewAp=0, alertOpenAp=0 and alertWatch=0 next to the
+# exe first, or alert pop-ups take keys meant for the screens.
+# It never opens a browser or Explorer (those menu rows are skipped).
+
+wait 2500
+shot 01_dashboard
+
+# ---- RECON (tile 2) and one access point: INFO, SIGNAL, ACTIONS
+keys right*2,a
+wait 7000
+shot 02_recon_aps
+keys down*2
+shot 03_recon_cursor
+keys a
+wait 300
+shot 04_ap_info
+wait 9000
+shot 05_ap_info_graph
+keys right
+wait 200
+shot 06_ap_signal
+keys right
+wait 200
+shot 07_ap_actions
+keys a
+wait 200
+shot 08_ap_watched
+keys c
+wait 200
+shot 09_ap_saved_csv
+keys j
+wait 200
+shot 10_ap_saved_json
+
+# ---- RECON payload aimed at this AP (ACTIONS > RUN A RECON PAYLOAD)
+keys down,a
+wait 300
+shot 11_payloads_recon_target
+keys down*4
+shot 12_recon_payload_cursor
+keys a
+wait 300
+shot 13_recon_run_confirm
+keys a
+wait 300
+shot 14_recon_running
+wait 9000
+shot 15_recon_payload_done
+
+# ---- PAYLOADS > ALERTS: try the every-event payload with a test OPEN_AP alert
+keys b
+keys right
+wait 200
+shot 16_payloads_alerts
+keys down*2,a
+wait 300
+shot 17_alert_test_picker
+keys down,a
+wait 2500
+shot 18_alert_test_done
+keys b
+
+# ---- PAYLOADS > USER: Interactive Audit (confirm, text_picker, prompt)
+keys right
+wait 200
+shot 19_payloads_user
+keys down*4
+shot 20_payload_cursor
+keys a
+wait 300
+shot 21_run_confirm
+keys a
+wait 600
+shot 22_lua_confirm
+keys a
+wait 300
+shot 23_text_picker
+keys bksp*5
+text Soda
+keys right,up
+shot 24_text_typed
+keys a
+wait 9000
+shot 25_lua_prompt
+keys a
+wait 600
+shot 26_payload_done
+keys a
+wait 300
+shot 27_loot_text
+keys b,b
+
+# ---- PAYLOADS > USER: the Pager UI demo (text box, picker, spinner, alert)
+keys down
+keys a
+wait 300
+keys a
+wait 600
+keys a
+wait 300
+shot 28_demo_prompt
+keys a
+wait 300
+shot 29_demo_picker
+keys up,a
+wait 500
+shot 30_spinner
+wait 2600
+shot 31_demo_alert
+keys a
+wait 600
+shot 32_demo_done
+keys b,b,b
+
+# ---- RECON again (B from the demo walks back to it): JSON (J) and CSV saves, channels, clients
+wait 1500
+keys j
+wait 200
+shot 33_recon_saved_json
+keys up*4,a
+wait 300
+shot 34_recon_saved_csv
+keys right
+wait 200
+shot 35_recon_channels
+keys right
+wait 200
+shot 36_recon_clients
+keys b
+
+# ---- CAPTURE (tile 3)
+keys right,a
+wait 800
+shot 37_capture_setup
+keys down,a
+wait 400
+shot 38_capture_check_again
+keys right
+shot 39_capture_live
+keys right
+shot 40_capture_frames
+keys right
+wait 200
+shot 40a_capture_linux_vm
+# 25 down = the first command ($ sudo apt update ...); A copies it (the uitest leaves the clipboard alone)
+keys down*25
+wait 200
+shot 40b_capture_linux_vm_scrolled
+keys a
+wait 200
+shot 40c_capture_linux_vm_copied
+# back to the top row: writes LINUX VM CAPTURE GUIDE.txt (Notepad isn't opened in a uitest)
+keys up*25,a
+wait 300
+shot 40d_capture_linux_vm_notepad
+keys b
+
+# ---- LOOT (tile 4)
+keys right,a
+wait 400
+shot 41_loot
+keys down*4,a
+wait 300
+shot 42_loot_recon
+keys b,b,b
+
+# ---- ALERTS (tile 0)
+keys left*4,a
+wait 300
+shot 43_alerts
+keys b
+
+# ---- SETTINGS (tile 5), every section
+keys left,a
+wait 300
+shot 44_settings_general
+keys right
+shot 45_settings_general_focus
+keys down*4
+shot 46_minimize_choice
+keys right
+wait 100
+shot 47_minimize_taskbar
+keys left
+keys down,a
+wait 200
+shot 48_hide_to_tray_pressed
+keys left
+keys down
+shot 49_settings_display
+keys down
+shot 50_settings_sound
+keys down
+shot 51_settings_recon
+keys down
+shot 52_settings_alerts
+keys down
+shot 53_settings_lock
+keys down
+shot 54_settings_system
+keys down
+shot 55_settings_help
+keys down
+shot 56_settings_about
+keys a*6
+wait 300
+shot 57_about_devmode
+keys b,down
+shot 58_settings_developer
+keys right,down,a
+wait 1200
+shot 59_debug_log
+keys b
+keys down*3,a
+wait 600
+shot 60_test_alert_popup
+keys b
+
+# themes, size, brightness, stats (DISPLAY section)
+keys b,up*8,right,right
+wait 200
+shot 61_theme_amber
+keys right
+wait 200
+shot 62_theme_cyan
+keys right
+keys down,right
+wait 600
+shot 63_scale_1x
+keys left
+wait 600
+keys down,left*3
+shot 64_brightness_70
+keys right*3
+keys down*2,a
+wait 1200
+shot 65_stats_overlay
+keys a
+
+# PIN lock: set, lock, wrong PIN, unlock, remove
+keys b,down*4,right
+shot 66_settings_lock
+keys a
+wait 200
+shot 67_pin_new
+text 1234
+wait 300
+shot 68_pin_confirm
+text 1234
+wait 600
+shot 69_pin_set
+keys down*2,a
+wait 400
+shot 70_lockscreen
+text 9999
+wait 600
+shot 71_wrong_pin
+text 1234
+wait 600
+shot 72_unlocked
+keys up,a
+text 1234
+wait 600
+shot 73_pin_removed
+
+# POWER button: double tap = menu, lock buttons, single tap = screen off
+keys b,b
+keys p,p
+wait 300
+shot 74_power_menu
+keys down*2,a
+wait 200
+keys a
+shot 75_buttons_locked
+keys p,p
+wait 300
+shot 76_buttons_unlocked
+keys p
+wait 700
+shot 77_screen_off
+keys a
+wait 300
+shot 78_screen_back
+keys p,p
+wait 300
+keys down*4,a
+wait 300
+shot 79_shutdown_confirm
+keys b
+wait 300
+shot 80_end

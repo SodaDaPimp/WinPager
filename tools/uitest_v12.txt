@@ -1,0 +1,97 @@
+# WinPager 1.2 walk-through: status bar, Payloads R / E, Snake (pager.draw +
+# pager.get_key), the WiGLE wardrive (pager.get_gps), and the new settings rows.
+# Run from a scratch copy:  WinPager.exe --uitest uitest_v12.txt   -> uitest\*.png + uitest_log.txt
+# It never opens anything outside WinPager (E only logs "uitest: edit ...").
+# Cursor counts assume the 1.3 sample payloads. Put a config.ini with alertNewAp=0,
+# alertOpenAp=0 and alertWatch=0 next to the exe first.
+
+wait 2500
+shot v01_dashboard_statusbar
+
+# ---- PAYLOADS (tile 1): R reloads, E "edits" the highlighted payload
+keys right,a
+wait 300
+shot v02_payloads_user
+keys r
+wait 200
+shot v03_payloads_reloaded
+keys down*6
+shot v04_snake_cursor
+keys e
+wait 200
+shot v05_snake_edit
+
+# ---- Snake: arrows steer, A pauses, B quits
+keys a
+wait 300
+shot v06_snake_confirm
+keys a
+wait 1200
+shot v07_snake_running
+keys down
+wait 300
+keys left
+wait 300
+shot v08_snake_turned
+keys a
+wait 400
+shot v09_snake_paused
+keys b
+wait 800
+shot v10_snake_done
+keys b
+
+# ---- WiGLE wardrive (last payload in the list: 11 down from Snake)
+keys down*11
+shot v11_wardrive_cursor
+keys a
+wait 300
+keys a
+wait 600
+shot v12_wardrive_confirm
+keys a
+wait 6000
+shot v13_wardrive_location
+keys a
+wait 400
+shot v14_wardrive_passes
+keys bksp*3
+text 2
+keys a
+wait 16000
+shot v15_wardrive_done
+keys a
+wait 600
+shot v16_wardrive_log
+keys b,b
+
+# ---- SETTINGS (tile 5): hotkey row, RAM row, location check
+keys right*4,a
+wait 300
+keys right,down*6
+wait 100
+shot v17_hotkey_row
+keys right
+wait 100
+shot v18_hotkey_off
+keys right
+keys b
+keys down
+keys right,down*5
+wait 100
+shot v19_ram_row
+keys a
+wait 200
+shot v20_ram_off
+keys a
+keys b
+keys down*2
+keys right,down*4
+wait 100
+shot v21_location_row
+keys a
+wait 6000
+shot v22_location_found
+keys a
+wait 300
+shot v23_location_info
